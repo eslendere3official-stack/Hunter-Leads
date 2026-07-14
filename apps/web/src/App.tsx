@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -27,15 +27,26 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type {
   AuditResult,
+  ConsultantProfile,
   Lead,
   LeadCategory,
+  LeadInteraction,
+  UpdateLeadRequest,
+  Viewer,
 } from '@hunter-leads/shared';
 import { AuditPanel } from './components/AuditPanel';
 import { LeadTable } from './components/LeadTable';
 import { Sidebar } from './components/Sidebar';
 import type { PageKey } from './components/Sidebar';
-import { createDemoAudit, demoLeads, demoProposal } from './data/demo';
-import { runAudit, searchLeads } from './lib/api';
+import { demoProposal } from './data/demo';
+import {
+  getLeadInteractions,
+  listLeads,
+  runAudit,
+  saveProfile,
+  searchLeads,
+  updateLead,
+} from './lib/api';
 
 const pageMeta: Record<PageKey, { eyebrow: string; title: string }> = {
   overview: { eyebrow: 'Espacio de trabajo', title: 'Resumen' },
@@ -56,13 +67,19 @@ const filterOptions: Array<{
   { value: 'to_contact', label: 'Por contactar' },
 ];
 
-function initialAudits() {
-  const entries: Array<[string, AuditResult]> = [];
-  for (const lead of demoLeads.slice(0, 3)) {
-    const audit = createDemoAudit(lead);
-    if (audit && lead.id !== 'demo-sonrisa') entries.push([lead.id, audit]);
-  }
-  return Object.fromEntries(entries) as Record<string, AuditResult>;
+interface AppProps {
+  viewer: Viewer;
+  onViewerChange: (viewer: Viewer) => void;
+  onSignOut: () => Promise<void>;
+}
+
+function initials(name: string) {
+  return name
+    .split(' ')
+    .slice(0, 2)
+    .map((word) => word[0])
+    .join('')
+    .toUpperCase();
 }
 
 function StatCard({
@@ -90,15 +107,21 @@ function StatCard({
   );
 }
 
-export function App() {
+export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   const [activePage, setActivePage] = useState<PageKey>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [leads, setLeads] = useState<Lead[]>(demoLeads);
+  const [leads, setLeads] = useState<Lead[]>([]);
   const [activeFilter, setActiveFilter] = useState<'all' | LeadCategory>('all');
   const [selectedLeadId, setSelectedLeadId] = useState<string>();
+  const selectedLeadRef = useRef<string | undefined>(undefined);
+  const interactionRequest = useRef(0);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [audits, setAudits] = useState<Record<string, AuditResult>>(initialAudits);
+  const [audits, setAudits] = useState<Record<string, AuditResult>>({});
+  const [interactions, setInteractions] = useState<LeadInteraction[]>([]);
+  const [leadSaving, setLeadSaving] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [notice, setNotice] = useState<string>();
   const [auditLoading, setAuditLoading] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchProvider, setSearchProvider] = useState<'demo' | 'google_places'>(
@@ -106,6 +129,12 @@ export function App() {
   );
   const [query, setQuery] = useState('Clínicas dentales');
   const [location, setLocation] = useState('Madrid');
+
+  useEffect(() => {
+    void listLeads()
+      .then(setLeads)
+      .catch(() => setNotice('No pudimos cargar los leads guardados.'));
+  }, []);
 
   const filteredLeads = useMemo(
     () =>
@@ -128,13 +157,28 @@ export function App() {
     event.preventDefault();
     setSearchLoading(true);
     setSelectedLeadId(undefined);
+    selectedLeadRef.current = undefined;
+    interactionRequest.current += 1;
     setPanelOpen(false);
 
     try {
       const result = await searchLeads({ query, location });
-      setLeads(result.leads);
+      setLeads((current) => [
+        ...result.leads,
+        ...current.filter(
+          (existing) => !result.leads.some((lead) => lead.id === existing.id),
+        ),
+      ]);
       setSearchProvider(result.provider);
       setActiveFilter('all');
+      setNotice(`${result.leads.length} leads guardados en tu espacio.`);
+      try {
+        setLeads(await listLeads());
+      } catch {
+        setNotice('Leads guardados; no pudimos refrescar la lista completa.');
+      }
+    } catch {
+      setNotice('La búsqueda no pudo completarse. Inténtalo de nuevo.');
     } finally {
       setSearchLoading(false);
     }
@@ -142,17 +186,26 @@ export function App() {
 
   const handleSelectLead = (lead: Lead) => {
     setSelectedLeadId(lead.id);
+    selectedLeadRef.current = lead.id;
     setPanelOpen(true);
+    setInteractions([]);
+    const requestId = ++interactionRequest.current;
+    void getLeadInteractions(lead.id)
+      .then((history) => {
+        if (interactionRequest.current === requestId) setInteractions(history);
+      })
+      .catch(() => {
+        if (interactionRequest.current === requestId) {
+          setNotice('No pudimos cargar el historial del lead.');
+        }
+      });
   };
 
   const handleRunAudit = async (lead: Lead) => {
     if (!lead.website) return;
     setAuditLoading(true);
     try {
-      const result = await runAudit(
-        { leadId: lead.id, website: lead.website },
-        lead,
-      );
+      const result = await runAudit({ leadId: lead.id, website: lead.website });
       if (result) {
         setAudits((current) => ({ ...current, [lead.id]: result }));
       }
@@ -161,12 +214,63 @@ export function App() {
     }
   };
 
+  const handleSaveLead = async (lead: Lead, input: UpdateLeadRequest) => {
+    setLeadSaving(true);
+    try {
+      const saved = await updateLead(lead.id, input);
+      setLeads((current) =>
+        current.map((item) => (item.id === saved.id ? saved : item)),
+      );
+      setNotice('Lead actualizado correctamente.');
+    } catch (error) {
+      setNotice('No pudimos guardar los cambios del lead.');
+      throw error;
+    } finally {
+      setLeadSaving(false);
+    }
+
+    if (selectedLeadRef.current !== lead.id) return;
+    const requestId = ++interactionRequest.current;
+    try {
+      const history = await getLeadInteractions(lead.id);
+      if (interactionRequest.current === requestId) setInteractions(history);
+    } catch {
+      setNotice('Cambios guardados; no pudimos refrescar el historial.');
+    }
+  };
+
+  const handleSaveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setProfileSaving(true);
+    const data = new FormData(event.currentTarget);
+    const input: ConsultantProfile = {
+      displayName: String(data.get('displayName') ?? ''),
+      brandName: String(data.get('brandName') ?? ''),
+      contactEmail: String(data.get('contactEmail') ?? ''),
+      specialties: String(data.get('specialties') ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+      experience: String(data.get('experience') ?? ''),
+      cvText: String(data.get('cvText') ?? '') || undefined,
+    };
+    try {
+      const profile = await saveProfile(input);
+      onViewerChange({ ...viewer, profile });
+      setNotice('Perfil profesional actualizado.');
+    } catch {
+      setNotice('No pudimos guardar el perfil. Revisa los campos.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   const renderOverview = () => (
     <div className="page-stack">
       <section className="welcome-banner">
         <div>
           <span className="eyebrow">Martes, 14 de julio</span>
-          <h1>Buenas tardes, Alex.</h1>
+          <h1>Buenas tardes, {viewer.user.name.split(' ')[0]}.</h1>
           <p>
             Hay <strong>{goldenOpportunities} oportunidades prioritarias</strong>{' '}
             esperando tu próximo movimiento.
@@ -184,32 +288,32 @@ export function App() {
 
       <section className="stats-grid" aria-label="Métricas principales">
         <StatCard
-          detail="+12 esta semana"
+          detail="Guardados en tu espacio"
           icon={Users}
           label="Leads encontrados"
           tone="blue"
-          value={String(leads.length + 36)}
+          value={String(leads.length)}
         />
         <StatCard
           detail={`${goldenOpportunities} de alta reputación`}
           icon={Target}
           label="Oportunidades"
           tone="gold"
-          value={String(goldenOpportunities + 7)}
+          value={String(goldenOpportunities)}
         />
         <StatCard
-          detail="3 requieren atención"
+          detail="Disponibles en esta sesión"
           icon={Zap}
           label="Auditorías listas"
           tone="violet"
-          value={String(Object.keys(audits).length + 6)}
+          value={String(Object.keys(audits).length)}
         />
         <StatCard
-          detail="18% de respuesta"
+          detail="Estado persistente"
           icon={TrendingUp}
           label="Contactados"
           tone="green"
-          value={String(contactedLeads + 11)}
+          value={String(contactedLeads)}
         />
       </section>
 
@@ -423,10 +527,13 @@ export function App() {
       {panelOpen ? (
         <AuditPanel
           audit={selectedAudit}
+          interactions={interactions}
           lead={selectedLead}
           loading={auditLoading}
           onClose={() => setPanelOpen(false)}
           onRunAudit={handleRunAudit}
+          onSaveLead={handleSaveLead}
+          savingLead={leadSaving}
         />
       ) : null}
     </div>
@@ -448,14 +555,19 @@ export function App() {
         </button>
       </section>
       <section className="audit-overview-grid">
-        {leads.filter((lead) => lead.website).map((lead) => {
-          const audit = audits[lead.id] ?? createDemoAudit(lead);
-          const average = audit
-            ? Math.round(
-                Object.values(audit.scores).reduce((sum, score) => sum + score, 0) /
-                  4,
-              )
-            : 0;
+        {Object.keys(audits).length === 0 ? (
+          <div className="content-card empty-state">
+            <Zap size={26} />
+            <strong>Aún no hay auditorías en esta sesión</strong>
+            <span>Selecciona un lead con web e inicia su diagnóstico.</span>
+          </div>
+        ) : null}
+        {leads.filter((lead) => audits[lead.id]).map((lead) => {
+          const audit = audits[lead.id]!;
+          const average = Math.round(
+            Object.values(audit.scores).reduce((sum, score) => sum + score, 0) /
+              4,
+          );
           return (
             <article className="audit-list-card" key={lead.id}>
               <div className="audit-list-card__top">
@@ -595,25 +707,28 @@ export function App() {
         <div>
           <span className="eyebrow">Tu contexto profesional</span>
           <h1>Perfil del consultor</h1>
-          <p>Esta información ayuda a generar propuestas alineadas con tu experiencia real.</p>
+          <p>Esta información se guarda en tu espacio y limita el contexto de las propuestas.</p>
         </div>
-        <button className="primary-button" type="button"><Check size={16} /> Guardar cambios</button>
+        <button className="primary-button" disabled={profileSaving} form="profile-form" type="submit">
+          <Check size={16} /> {profileSaving ? 'Guardando…' : 'Guardar cambios'}
+        </button>
       </section>
       <section className="profile-grid">
         <aside className="content-card profile-card">
-          <div className="profile-avatar">AM</div>
-          <h2>Alex Moreno</h2>
-          <p>Consultor digital</p>
-          <span><CircleCheck size={14} /> Perfil completo al 85%</span>
+          <div className="profile-avatar">{initials(viewer.profile!.displayName)}</div>
+          <h2>{viewer.profile!.displayName}</h2>
+          <p>{viewer.profile!.brandName}</p>
+          <span><CircleCheck size={14} /> Perfil guardado</span>
         </aside>
-        <form className="content-card profile-form">
+        <form className="content-card profile-form" id="profile-form" onSubmit={handleSaveProfile}>
           <div className="form-section-heading"><div><span className="eyebrow">Identidad</span><h2>Información profesional</h2></div></div>
           <div className="form-grid">
-            <label><span>Nombre visible</span><input defaultValue="Alex Moreno" /></label>
-            <label><span>Marca profesional</span><input defaultValue="AM Digital Studio" /></label>
-            <label className="form-field--wide"><span>Correo de contacto</span><input defaultValue="alex@ejemplo.com" type="email" /></label>
-            <label className="form-field--wide"><span>Especialidades</span><div className="tag-input"><span>React <button type="button">×</button></span><span>SEO Local <button type="button">×</button></span><span>Conversión <button type="button">×</button></span><input placeholder="Añadir especialidad" /></div></label>
-            <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea defaultValue="Ayudo a negocios locales a mejorar su presencia digital mediante sitios web rápidos, accesibles y orientados a conversión. Tengo experiencia en React, automatización y SEO local." rows={5} /><small>La IA solo utilizará capacidades que declares aquí.</small></label>
+            <label><span>Nombre visible</span><input defaultValue={viewer.profile!.displayName} name="displayName" required /></label>
+            <label><span>Marca profesional</span><input defaultValue={viewer.profile!.brandName} name="brandName" required /></label>
+            <label className="form-field--wide"><span>Correo de contacto</span><input defaultValue={viewer.profile!.contactEmail} name="contactEmail" required type="email" /></label>
+            <label className="form-field--wide"><span>Especialidades separadas por comas</span><input defaultValue={viewer.profile!.specialties.join(', ')} name="specialties" required /></label>
+            <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea defaultValue={viewer.profile!.experience} minLength={20} name="experience" required rows={5} /><small>La IA solo utilizará capacidades que declares aquí.</small></label>
+            <label className="form-field--wide"><span>CV o experiencia ampliada (opcional)</span><textarea defaultValue={viewer.profile!.cvText ?? ''} name="cvText" rows={5} /></label>
           </div>
         </form>
       </section>
@@ -661,14 +776,21 @@ export function App() {
             <button aria-label="Buscar" className="icon-button" type="button"><Search size={18} /></button>
             <button aria-label="Notificaciones" className="icon-button notification-button" type="button"><Bell size={18} /><span /></button>
             <div className="topbar__divider" />
-            <button className="user-menu" type="button">
-              <span className="user-menu__avatar">AM</span>
-              <span><strong>Alex Moreno</strong><small>Beta privada</small></span>
+            <button className="user-menu" onClick={() => void onSignOut()} title="Cerrar sesión" type="button">
+              <span className="user-menu__avatar">{initials(viewer.user.name)}</span>
+              <span><strong>{viewer.user.name}</strong><small>{viewer.workspace!.name}</small></span>
               <ChevronDown size={14} />
             </button>
           </div>
         </header>
-        <main className="page-content">{renderPage()}</main>
+        <main className="page-content">
+          {notice ? (
+            <button className="app-notice" onClick={() => setNotice(undefined)} type="button">
+              {notice}<span>×</span>
+            </button>
+          ) : null}
+          {renderPage()}
+        </main>
       </div>
     </div>
   );

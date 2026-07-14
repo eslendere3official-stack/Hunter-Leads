@@ -10,8 +10,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@better-auth/prisma-adapter": "^1.6.23",
     "@google/genai": "^2.11.0",
+    "@hunter-leads/database": "^0.1.0",
     "@hunter-leads/shared": "*",
+    "better-auth": "^1.6.23",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
