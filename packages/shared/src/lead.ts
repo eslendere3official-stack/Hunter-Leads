@@ -1,0 +1,47 @@
+import { z } from 'zod';
+
+export const leadStatusSchema = z.enum([
+  'new',
+  'selected',
+  'audited',
+  'proposal_ready',
+  'contacted',
+  'replied',
+  'won',
+  'dismissed',
+]);
+
+export const leadCategorySchema = z.enum([
+  'active_presence',
+  'golden_opportunity',
+  'to_contact',
+]);
+
+export const leadSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  category: leadCategorySchema,
+  address: z.string(),
+  rating: z.number().min(0).max(5),
+  reviewCount: z.number().int().nonnegative(),
+  phone: z.string().optional(),
+  website: z.url().optional(),
+  status: leadStatusSchema,
+});
+
+export const searchLeadsRequestSchema = z.object({
+  query: z.string().trim().min(2).max(100),
+  location: z.string().trim().min(2).max(120),
+});
+
+export const searchLeadsResponseSchema = z.object({
+  leads: z.array(leadSchema),
+  provider: z.enum(['demo', 'google_places']),
+  searchedAt: z.iso.datetime(),
+});
+
+export type Lead = z.infer<typeof leadSchema>;
+export type LeadStatus = z.infer<typeof leadStatusSchema>;
+export type LeadCategory = z.infer<typeof leadCategorySchema>;
+export type SearchLeadsRequest = z.infer<typeof searchLeadsRequestSchema>;
+export type SearchLeadsResponse = z.infer<typeof searchLeadsResponseSchema>;

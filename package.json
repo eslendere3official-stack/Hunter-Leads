@@ -1,0 +1,32 @@
+{
+  "name": "hunter-leads",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma inteligente de prospección B2B para consultores y agencias digitales.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "npm@11.4.2",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace @hunter-leads/web",
+    "dev:api": "npm run dev --workspace @hunter-leads/api",
+    "dev:worker": "npm run dev --workspace @hunter-leads/worker",
+    "build": "npm run build --workspace @hunter-leads/shared && npm run build --workspace @hunter-leads/web && npm run build --workspace @hunter-leads/api && npm run build --workspace @hunter-leads/worker",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint . --max-warnings=0",
+    "db:generate": "npm run generate --workspace @hunter-leads/database",
+    "db:validate": "npm run validate --workspace @hunter-leads/database"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.7.0",
+    "globals": "^17.7.0",
+    "typescript": "^6.0.2",
+    "typescript-eslint": "^8.64.0"
+  }
+}

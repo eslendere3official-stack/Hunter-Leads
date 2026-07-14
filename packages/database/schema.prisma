@@ -1,0 +1,244 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum LeadCategory {
+  ACTIVE_PRESENCE
+  GOLDEN_OPPORTUNITY
+  TO_CONTACT
+}
+
+enum LeadStatus {
+  NEW
+  SELECTED
+  AUDITED
+  PROPOSAL_READY
+  CONTACTED
+  REPLIED
+  WON
+  DISMISSED
+}
+
+enum InteractionType {
+  NOTE
+  EMAIL
+  WHATSAPP
+  CALL
+  STATUS_CHANGE
+}
+
+enum GenerationSource {
+  DEMO
+  GEMINI
+}
+
+enum AuditSource {
+  DEMO
+  PAGESPEED
+}
+
+model User {
+  id            String              @id @default(cuid())
+  email         String              @unique
+  name          String?
+  image         String?
+  emailVerified DateTime?
+  accounts      OAuthAccount[]
+  sessions      Session[]
+  memberships   WorkspaceMember[]
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+}
+
+model OAuthAccount {
+  id                String   @id @default(cuid())
+  userId            String
+  provider          String
+  providerAccountId String
+  accessToken       String?  @db.Text
+  refreshToken      String?  @db.Text
+  expiresAt         Int?
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Workspace {
+  id           String              @id @default(cuid())
+  name         String
+  slug         String              @unique
+  members      WorkspaceMember[]
+  profiles     ConsultantProfile[]
+  leads        Lead[]
+  audits       Audit[]
+  proposals    Proposal[]
+  interactions Interaction[]
+  usageEvents  UsageEvent[]
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+}
+
+model WorkspaceMember {
+  id          String        @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        WorkspaceRole @default(MEMBER)
+  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profile     ConsultantProfile?
+  interactions Interaction[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([workspaceId, userId])
+  @@unique([id, workspaceId])
+  @@index([userId])
+}
+
+model ConsultantProfile {
+  id           String          @id @default(cuid())
+  workspaceId  String
+  membershipId String
+  displayName  String
+  brandName    String
+  contactEmail String
+  specialties  String[]
+  experience   String          @db.Text
+  cvText       String?         @db.Text
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  membership   WorkspaceMember @relation(fields: [membershipId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@unique([membershipId, workspaceId])
+  @@index([workspaceId])
+}
+
+model Lead {
+  id               String          @id @default(cuid())
+  workspaceId      String
+  externalProvider String?
+  externalId       String?
+  name             String
+  category         LeadCategory
+  status           LeadStatus      @default(NEW)
+  address          String
+  phone            String?
+  website          String?
+  rating           Decimal?        @db.Decimal(2, 1)
+  reviewCount      Int             @default(0)
+  sourceData       Json?
+  workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  audits           Audit[]
+  proposals        Proposal[]
+  interactions     Interaction[]
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([workspaceId, externalProvider, externalId])
+  @@unique([id, workspaceId])
+  @@index([workspaceId, status])
+  @@index([workspaceId, category])
+}
+
+model Audit {
+  id                  String      @id @default(cuid())
+  workspaceId         String
+  leadId              String
+  website             String
+  source              AuditSource
+  performanceScore    Int
+  mobileScore         Int
+  seoScore            Int
+  conversionScore     Int
+  findings            Json
+  opportunityEstimate Json
+  rawProviderData     Json?
+  workspace           Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lead                Lead        @relation(fields: [leadId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  proposals           Proposal[]
+  createdAt           DateTime    @default(now())
+
+  @@unique([id, workspaceId])
+  @@index([workspaceId, createdAt])
+  @@index([leadId, createdAt])
+}
+
+model Proposal {
+  id               String           @id @default(cuid())
+  workspaceId      String
+  leadId           String
+  auditId          String?
+  source           GenerationSource
+  subject          String
+  executiveSummary String           @db.Text
+  deliverables     Json
+  priceFrom        Decimal          @db.Decimal(12, 2)
+  priceTo          Decimal          @db.Decimal(12, 2)
+  currency         String           @default("EUR")
+  emailCopy        String           @db.Text
+  whatsappCopy     String           @db.Text
+  workspace        Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lead             Lead             @relation(fields: [leadId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  audit            Audit?           @relation(fields: [auditId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([workspaceId, createdAt])
+  @@index([leadId])
+}
+
+model Interaction {
+  id           String          @id @default(cuid())
+  workspaceId  String
+  leadId       String
+  membershipId String
+  type         InteractionType
+  body         String?         @db.Text
+  metadata     Json?
+  workspace    Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lead         Lead            @relation(fields: [leadId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  membership   WorkspaceMember @relation(fields: [membershipId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
+  createdAt    DateTime        @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([leadId, createdAt])
+  @@index([membershipId])
+}
+
+model UsageEvent {
+  id          String    @id @default(cuid())
+  workspaceId String
+  action      String
+  units       Int       @default(1)
+  metadata    Json?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, action, createdAt])
+}
