@@ -56,6 +56,21 @@ const envSchema = z
     PAGESPEED_API_KEY: optionalSecret,
     GEMINI_API_KEY: optionalSecret,
     GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),
+    REDIS_URL: z.url().default('redis://localhost:6379'),
+    REDIS_SOCKET_PATH: optionalSecret,
+    AUDIT_JOB_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
+    AUDIT_JOB_BACKOFF_MS: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(300_000)
+      .default(5_000),
+    AUDIT_DISPATCH_INTERVAL_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(300_000)
+      .default(15_000),
   })
   .superRefine((value, context) => {
     if (
