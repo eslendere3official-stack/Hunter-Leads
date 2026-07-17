@@ -48,6 +48,13 @@ enum AuditSource {
   PAGESPEED
 }
 
+enum AuditStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
 model User {
   id            String            @id @default(cuid())
   name          String
@@ -190,21 +197,32 @@ model Audit {
   leadId              String
   website             String
   source              AuditSource
-  performanceScore    Int
-  mobileScore         Int
-  seoScore            Int
-  conversionScore     Int
-  findings            Json
-  opportunityEstimate Json
+  status              AuditStatus @default(QUEUED)
+  usageEventId        String?     @unique
+  performanceScore    Int?
+  mobileScore         Int?
+  seoScore            Int?
+  conversionScore     Int?
+  strategyScores      Json?
+  findings            Json?
+  assumptions         Json
+  opportunityEstimate Json?
   rawProviderData     Json?
+  error               String?     @db.Text
+  attemptCount        Int         @default(0)
+  executionToken      String?
+  leaseExpiresAt      DateTime?
+  startedAt           DateTime?
+  completedAt         DateTime?
   workspace           Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lead                Lead        @relation(fields: [leadId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
   proposals           Proposal[]
   createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
 
   @@unique([id, workspaceId])
-  @@index([workspaceId, createdAt])
-  @@index([leadId, createdAt])
+  @@index([workspaceId, status, createdAt])
+  @@index([leadId, status, createdAt])
 }
 
 model Proposal {

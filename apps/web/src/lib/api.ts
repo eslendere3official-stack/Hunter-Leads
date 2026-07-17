@@ -1,4 +1,6 @@
 import type {
+  Audit,
+  AuditAssumptions,
   ConsultantProfile,
   CreateAuditRequest,
   Lead,
@@ -10,10 +12,11 @@ import type {
   Viewer,
 } from '@hunter-leads/shared';
 import {
-  auditResultSchema,
+  auditSchema,
   consultantProfileSchema,
   leadInteractionsResponseSchema,
   leadSchema,
+  listAuditsResponseSchema,
   listLeadsResponseSchema,
   searchLeadsResponseSchema,
   viewerSchema,
@@ -137,11 +140,39 @@ export async function getLeadInteractions(
   ).interactions;
 }
 
-export async function runAudit(input: CreateAuditRequest) {
-  return auditResultSchema.parse(
+export async function listAudits(leadId?: string): Promise<Audit[]> {
+  const query = leadId ? `?leadId=${encodeURIComponent(leadId)}` : '';
+  return listAuditsResponseSchema.parse(
+    await request(`/api/v1/audits${query}`),
+  ).audits;
+}
+
+export async function getAudit(auditId: string): Promise<Audit> {
+  return auditSchema.parse(
+    await request(`/api/v1/audits/${encodeURIComponent(auditId)}`),
+  );
+}
+
+export async function runAudit(input: CreateAuditRequest): Promise<Audit> {
+  return auditSchema.parse(
     await request('/api/v1/audits', {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  );
+}
+
+export async function updateAuditOpportunity(
+  auditId: string,
+  assumptions: AuditAssumptions,
+): Promise<Audit> {
+  return auditSchema.parse(
+    await request(
+      `/api/v1/audits/${encodeURIComponent(auditId)}/opportunity`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ assumptions }),
+      },
+    ),
   );
 }
