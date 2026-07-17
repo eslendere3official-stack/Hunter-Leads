@@ -1,3 +1,4 @@
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,7 +9,14 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { AuditFinding, AuditResult, Lead } from '@hunter-leads/shared';
+import type {
+  AuditFinding,
+  AuditResult,
+  Lead,
+  LeadInteraction,
+  LeadStatus,
+  UpdateLeadRequest,
+} from '@hunter-leads/shared';
 
 const severityIcon: Record<AuditFinding['severity'], typeof CircleAlert> = {
   critical: CircleAlert,
@@ -21,8 +29,11 @@ interface AuditPanelProps {
   lead?: Lead;
   audit?: AuditResult;
   loading: boolean;
+  interactions: LeadInteraction[];
+  savingLead: boolean;
   onClose: () => void;
   onRunAudit: (lead: Lead) => void;
+  onSaveLead: (lead: Lead, input: UpdateLeadRequest) => Promise<void>;
 }
 
 function Score({ label, value }: { label: string; value: number }) {
@@ -48,13 +59,38 @@ function Score({ label, value }: { label: string; value: number }) {
 }
 
 export function AuditPanel({
+  interactions,
   lead,
   audit,
   loading,
+  savingLead,
   onClose,
   onRunAudit,
+  onSaveLead,
 }: AuditPanelProps) {
+  const [status, setStatus] = useState<LeadStatus>(lead?.status ?? 'new');
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (lead) setStatus(lead.status);
+    setNote('');
+  }, [lead]);
+
   if (!lead) return null;
+
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const input: UpdateLeadRequest = {
+      status,
+      ...(note.trim() ? { note: note.trim() } : {}),
+    };
+    try {
+      await onSaveLead(lead, input);
+      setNote('');
+    } catch {
+      // The parent surfaces the API error; preserve the note for retry.
+    }
+  };
 
   return (
     <aside className="audit-panel" aria-label={`Diagnóstico de ${lead.name}`}>
@@ -201,6 +237,46 @@ export function AuditPanel({
           </button>
         </div>
       )}
+
+      <section className="lead-management">
+        <div className="section-heading">
+          <div><span className="eyebrow">Seguimiento</span><h3>Estado y notas</h3></div>
+          <span>{interactions.length} eventos</span>
+        </div>
+        <form className="lead-management__form" onSubmit={handleSave}>
+          <label>
+            <span>Estado comercial</span>
+            <select onChange={(event) => setStatus(event.target.value as LeadStatus)} value={status}>
+              <option value="new">Nuevo</option>
+              <option value="selected">Seleccionado</option>
+              <option value="audited">Auditado</option>
+              <option value="proposal_ready">Propuesta lista</option>
+              <option value="contacted">Contactado</option>
+              <option value="replied">Respondió</option>
+              <option value="won">Ganado</option>
+              <option value="dismissed">Descartado</option>
+            </select>
+          </label>
+          <label>
+            <span>Nueva nota</span>
+            <textarea onChange={(event) => setNote(event.target.value)} placeholder="Próximo paso, contexto de llamada…" rows={3} value={note} />
+          </label>
+          <button className="secondary-button" disabled={savingLead} type="submit">
+            {savingLead ? 'Guardando…' : 'Guardar seguimiento'}
+          </button>
+        </form>
+        {interactions.length > 0 ? (
+          <div className="lead-timeline">
+            {interactions.slice(0, 5).map((interaction) => (
+              <article key={interaction.id}>
+                <strong>{interaction.type === 'note' ? 'Nota' : 'Cambio de estado'}</strong>
+                {interaction.body ? <p>{interaction.body}</p> : null}
+                <time>{new Date(interaction.createdAt).toLocaleString('es-ES')}</time>
+              </article>
+            ))}
+          </div>
+        ) : null}
+      </section>
     </aside>
   );
 }

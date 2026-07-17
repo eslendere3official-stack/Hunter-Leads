@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { auditResultSchema } from './audit.js';
 import { leadSchema } from './lead.js';
 
-export const consultantProfileSchema = z.object({
+export const proposalConsultantProfileSchema = z.object({
   displayName: z.string().min(2),
   brandName: z.string().min(2),
   email: z.email(),
@@ -13,7 +13,7 @@ export const consultantProfileSchema = z.object({
 export const createProposalRequestSchema = z.object({
   lead: leadSchema,
   audit: auditResultSchema.optional(),
-  consultant: consultantProfileSchema,
+  consultant: proposalConsultantProfileSchema,
 });
 
 export const proposalResultSchema = z.object({
@@ -37,6 +37,8 @@ export const proposalResultSchema = z.object({
   whatsapp: z.string(),
 });
 
-export type ConsultantProfile = z.infer<typeof consultantProfileSchema>;
+export type ProposalConsultantProfile = z.infer<
+  typeof proposalConsultantProfileSchema
+>;
 export type CreateProposalRequest = z.infer<typeof createProposalRequestSchema>;
 export type ProposalResult = z.infer<typeof proposalResultSchema>;

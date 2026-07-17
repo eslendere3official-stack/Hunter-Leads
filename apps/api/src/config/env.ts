@@ -5,13 +5,29 @@ const optionalSecret = z.preprocess(
   z.string().min(1).optional(),
 );
 
+const booleanFromEnv = z.preprocess(
+  (value) => {
+    if (value === 'true') return true;
+    if (value === 'false' || value === '' || value === undefined) return false;
+    return value;
+  },
+  z.boolean(),
+);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(4000),
     APP_ORIGIN: z.url().default('http://localhost:5173'),
+    AUTH_BASE_URL: z.url().default('http://localhost:4000'),
+    DATABASE_URL: z.string().min(1),
+    BETTER_AUTH_SECRET: z.string().min(32),
+    AUTH_ALLOW_PUBLIC_REGISTRATION: booleanFromEnv,
+    AUTH_ALLOW_PASSWORD_SIGNUP: booleanFromEnv,
+    AUTH_ALLOWED_EMAILS: z.string().default(''),
+    GOOGLE_CLIENT_ID: optionalSecret,
+    GOOGLE_CLIENT_SECRET: optionalSecret,
     INTEGRATIONS_MODE: z.enum(['demo', 'live']).default('demo'),
-    API_ACCESS_TOKEN: optionalSecret,
     EXTERNAL_REQUEST_TIMEOUT_MS: z.coerce
       .number()
       .int()
@@ -24,17 +40,31 @@ const envSchema = z
       .min(10)
       .max(1_000)
       .default(60),
+    DAILY_INTEGRATION_LIMIT: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100_000)
+      .default(100),
+    GLOBAL_DAILY_INTEGRATION_LIMIT: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(1_000_000)
+      .default(1_000),
     GOOGLE_MAPS_API_KEY: optionalSecret,
     PAGESPEED_API_KEY: optionalSecret,
     GEMINI_API_KEY: optionalSecret,
     GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),
   })
   .superRefine((value, context) => {
-    if (value.INTEGRATIONS_MODE === 'live' && !value.API_ACCESS_TOKEN) {
+    if (
+      Boolean(value.GOOGLE_CLIENT_ID) !== Boolean(value.GOOGLE_CLIENT_SECRET)
+    ) {
       context.addIssue({
         code: 'custom',
-        message: 'API_ACCESS_TOKEN es obligatorio en modo live.',
-        path: ['API_ACCESS_TOKEN'],
+        message: 'GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET deben configurarse juntos.',
+        path: ['GOOGLE_CLIENT_ID'],
       });
     }
   });

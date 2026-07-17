@@ -49,31 +49,35 @@ enum AuditSource {
 }
 
 model User {
-  id            String              @id @default(cuid())
-  email         String              @unique
-  name          String?
+  id            String            @id @default(cuid())
+  name          String
+  email         String            @unique
+  emailVerified Boolean           @default(false)
   image         String?
-  emailVerified DateTime?
-  accounts      OAuthAccount[]
+  accounts      Account[]
   sessions      Session[]
   memberships   WorkspaceMember[]
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
 }
 
-model OAuthAccount {
-  id                String   @id @default(cuid())
-  userId            String
-  provider          String
-  providerAccountId String
-  accessToken       String?  @db.Text
-  refreshToken      String?  @db.Text
-  expiresAt         Int?
-  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?   @db.Text
+  refreshToken          String?   @db.Text
+  idToken               String?   @db.Text
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?   @db.Text
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  @@unique([provider, providerAccountId])
+  @@unique([providerId, accountId])
   @@index([userId])
 }
 
@@ -82,10 +86,24 @@ model Session {
   token     String   @unique
   userId    String
   expiresAt DateTime
+  ipAddress String?
+  userAgent String?  @db.Text
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([userId])
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String   @db.Text
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
 }
 
 model Workspace {
@@ -104,20 +122,20 @@ model Workspace {
 }
 
 model WorkspaceMember {
-  id          String        @id @default(cuid())
-  workspaceId String
-  userId      String
-  role        WorkspaceRole @default(MEMBER)
-  workspace   Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
-  profile     ConsultantProfile?
+  id           String             @id @default(cuid())
+  workspaceId  String
+  userId       String
+  role         WorkspaceRole      @default(MEMBER)
+  workspace    Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profile      ConsultantProfile?
   interactions Interaction[]
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime      @updatedAt
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
 
   @@unique([workspaceId, userId])
+  @@unique([userId])
   @@unique([id, workspaceId])
-  @@index([userId])
 }
 
 model ConsultantProfile {
@@ -142,15 +160,15 @@ model ConsultantProfile {
 model Lead {
   id               String          @id @default(cuid())
   workspaceId      String
-  externalProvider String?
-  externalId       String?
+  externalProvider String
+  externalId       String
   name             String
   category         LeadCategory
   status           LeadStatus      @default(NEW)
   address          String
   phone            String?
   website          String?
-  rating           Decimal?        @db.Decimal(2, 1)
+  rating           Decimal         @default(0) @db.Decimal(2, 1)
   reviewCount      Int             @default(0)
   sourceData       Json?
   workspace        Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
