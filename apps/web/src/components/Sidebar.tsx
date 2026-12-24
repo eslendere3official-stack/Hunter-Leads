@@ -6,12 +6,12 @@ import {
   FileText,
   History,
   Search,
-  Settings,
   Sparkles,
   UserRound,
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import type { Usage } from '@hunter-leads/shared';
 
 export type PageKey =
   | 'overview'
@@ -25,13 +25,12 @@ interface NavItem {
   key: PageKey;
   label: string;
   icon: LucideIcon;
-  badge?: string;
 }
 
 const primaryItems: NavItem[] = [
   { key: 'overview', label: 'Resumen', icon: BarChart3 },
   { key: 'prospecting', label: 'Prospección', icon: Search },
-  { key: 'audits', label: 'Auditorías', icon: ClipboardCheck, badge: '3' },
+  { key: 'audits', label: 'Auditorías', icon: ClipboardCheck },
   { key: 'proposals', label: 'Propuestas', icon: FileText },
 ];
 
@@ -44,6 +43,7 @@ interface SidebarProps {
   activePage: PageKey;
   collapsed: boolean;
   mobileOpen: boolean;
+  usage?: Usage;
   onNavigate: (page: PageKey) => void;
   onToggleCollapsed: () => void;
   onCloseMobile: () => void;
@@ -53,17 +53,22 @@ export function Sidebar({
   activePage,
   collapsed,
   mobileOpen,
+  usage,
   onNavigate,
   onToggleCollapsed,
   onCloseMobile,
 }: SidebarProps) {
+  const usagePercent = usage
+    ? Math.min(100, Math.round((usage.usedToday / usage.dailyLimit) * 100))
+    : 0;
+
   const handleNavigate = (page: PageKey) => {
     onNavigate(page);
     onCloseMobile();
   };
 
   const renderItems = (items: NavItem[]) =>
-    items.map(({ key, label, icon: Icon, badge }) => (
+    items.map(({ key, label, icon: Icon }) => (
       <button
         className={`nav-item ${activePage === key ? 'nav-item--active' : ''}`}
         key={key}
@@ -73,7 +78,6 @@ export function Sidebar({
       >
         <Icon aria-hidden="true" size={19} strokeWidth={1.8} />
         <span className="nav-item__label">{label}</span>
-        {badge ? <span className="nav-item__badge">{badge}</span> : null}
       </button>
     ));
 
@@ -117,27 +121,34 @@ export function Sidebar({
           {renderItems(secondaryItems)}
         </nav>
 
-        <div className="sidebar__footer">
-          <div className="usage-card">
-            <div className="usage-card__icon">
-              <Sparkles size={15} />
-            </div>
-            <div className="usage-card__copy">
-              <div>
-                <span>Créditos beta</span>
-                <strong>72%</strong>
+        {usage ? (
+          <div className="sidebar__footer">
+            <div className="usage-card">
+              <div className="usage-card__icon">
+                <Sparkles size={15} />
               </div>
-              <div className="usage-bar" aria-label="72 por ciento de créditos disponibles">
-                <span />
+              <div className="usage-card__copy">
+                {usage.mode === 'demo' ? (
+                  <>
+                    <div><span>Modo demostración</span></div>
+                    <small>Los negocios son ficticios</small>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <span>Uso de hoy</span>
+                      <strong>{usagePercent}%</strong>
+                    </div>
+                    <div className="usage-bar">
+                      <span style={{ width: `${usagePercent}%` }} />
+                    </div>
+                    <small>{usage.usedToday} de {usage.dailyLimit} créditos</small>
+                  </>
+                )}
               </div>
-              <small>36 de 50 disponibles</small>
             </div>
           </div>
-          <button className="sidebar__settings" type="button">
-            <Settings size={18} />
-            <span>Configuración</span>
-          </button>
-        </div>
+        ) : null}
 
         <button
           aria-label={collapsed ? 'Expandir barra lateral' : 'Contraer barra lateral'}

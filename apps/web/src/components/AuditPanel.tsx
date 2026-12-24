@@ -22,6 +22,7 @@ import {
   type LeadStatus,
   type UpdateLeadRequest,
 } from '@hunter-leads/shared';
+import { activityMeta } from './HistoryPage';
 
 const severityIcon: Record<AuditFinding['severity'], typeof CircleAlert> = {
   critical: CircleAlert,
@@ -44,6 +45,8 @@ interface AuditPanelProps {
     assumptions: AuditAssumptions,
   ) => Promise<void>;
   onSaveLead: (lead: Lead, input: UpdateLeadRequest) => Promise<void>;
+  generatingProposal: boolean;
+  onGenerateProposal: (leadId: string) => Promise<void>;
 }
 
 function Score({ label, value }: { label: string; value: number }) {
@@ -126,6 +129,8 @@ export function AuditPanel({
   onRunAudit,
   onUpdateOpportunity,
   onSaveLead,
+  generatingProposal,
+  onGenerateProposal,
 }: AuditPanelProps) {
   const [status, setStatus] = useState<LeadStatus>(lead?.status ?? 'new');
   const [note, setNote] = useState('');
@@ -187,8 +192,13 @@ export function AuditPanel({
             indica una reputación local sólida. Es un candidato relevante para
             explorar una propuesta de presencia digital.
           </p>
-          <button className="primary-button primary-button--wide" type="button">
-            <Sparkles size={16} />Crear propuesta inicial
+          <button
+            className="primary-button primary-button--wide"
+            disabled={generatingProposal}
+            onClick={() => void onGenerateProposal(lead.id)}
+            type="button"
+          >
+            <Sparkles size={16} />{generatingProposal ? 'Redactando…' : 'Crear propuesta inicial'}
           </button>
         </div>
       ) : audit?.status === 'queued' || audit?.status === 'running' ? (
@@ -299,8 +309,13 @@ export function AuditPanel({
           >
             <RotateCcw size={15} />Nueva medición técnica
           </button>
-          <button className="primary-button primary-button--wide" type="button">
-            Generar propuesta con IA<ArrowRight size={16} />
+          <button
+            className="primary-button primary-button--wide"
+            disabled={generatingProposal}
+            onClick={() => void onGenerateProposal(lead.id)}
+            type="button"
+          >
+            {generatingProposal ? 'Redactando…' : 'Generar propuesta con IA'}<ArrowRight size={16} />
           </button>
         </>
       ) : (
@@ -347,7 +362,7 @@ export function AuditPanel({
           <div className="lead-timeline">
             {interactions.slice(0, 5).map((interaction) => (
               <article key={interaction.id}>
-                <strong>{interaction.type === 'note' ? 'Nota' : 'Cambio de estado'}</strong>
+                <strong>{activityMeta[interaction.type].label}</strong>
                 {interaction.body ? <p>{interaction.body}</p> : null}
                 <time>{new Date(interaction.createdAt).toLocaleString('es-ES')}</time>
               </article>

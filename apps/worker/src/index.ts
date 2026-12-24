@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './load-env.js';
 import { Worker } from 'bullmq';
 import type { AuditJobData } from '@hunter-leads/shared';
 import { prisma } from '@hunter-leads/database';

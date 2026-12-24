@@ -1,0 +1,56 @@
+# Render crea todo esto desde el panel: New > Blueprint.
+services:
+  - type: web
+    name: hunter-leads
+    runtime: docker
+    plan: 0.5c-512mb
+    healthCheckPath: /api/health
+    preDeployCommand: npm run db:deploy
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: hunter-leads-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: hunter-leads-queue, property: connectionString }
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: INTEGRATIONS_MODE
+        value: live
+      # Ponlo en "false" cuando todas las personas invitadas se hayan registrado.
+      - key: AUTH_ALLOW_PASSWORD_SIGNUP
+        value: 'true'
+      - key: AUTH_ALLOWED_EMAILS
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: PAGESPEED_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: worker
+    name: hunter-leads-worker
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerCommand: node apps/worker/dist/index.js
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: hunter-leads-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: hunter-leads-queue, property: connectionString }
+      - key: INTEGRATIONS_MODE
+        value: live
+      - key: PAGESPEED_API_KEY
+        fromService: { type: web, name: hunter-leads, envVarKey: PAGESPEED_API_KEY }
+
+  # Si la cola se vacía, la API vuelve a encolar lo pendiente desde PostgreSQL.
+  - type: keyvalue
+    name: hunter-leads-queue
+    plan: free
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: hunter-leads-db
+    plan: 0.1c-256mb
+    postgresMajorVersion: '17'
+    ipAllowList: []

@@ -1,5 +1,7 @@
-import 'dotenv/config';
-import { defineConfig, env } from 'prisma/config';
+import { config } from 'dotenv';
+import { defineConfig } from 'prisma/config';
+
+config({ path: ['.env', '../../.env'], quiet: true });
 
 export default defineConfig({
   schema: 'schema.prisma',
@@ -7,6 +9,7 @@ export default defineConfig({
     path: 'migrations',
   },
   datasource: {
-    url: env('DATABASE_URL'),
+    // `prisma generate` no necesita una base de datos real (p. ej. al construir la imagen).
+    url: process.env.DATABASE_URL ?? '',
   },
 });

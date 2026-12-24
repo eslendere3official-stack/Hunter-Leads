@@ -21,6 +21,18 @@ function startOfUtcDay() {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
+export async function usedToday(workspaceId: string) {
+  const usage = await prisma.usageEvent.aggregate({
+    _sum: { units: true },
+    where: {
+      workspaceId,
+      action: { in: billableActions },
+      createdAt: { gte: startOfUtcDay() },
+    },
+  });
+  return usage._sum.units ?? 0;
+}
+
 interface ReservationOptions {
   transaction?: Prisma.TransactionClient;
   metadata?: Prisma.InputJsonObject;

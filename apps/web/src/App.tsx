@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
-  Bell,
   Check,
   ChevronDown,
   CircleCheck,
   Download,
   Globe2,
-  LayoutGrid,
+  History,
   ListFilter,
-  Mail,
+  LogOut,
   Menu,
-  MessageCircle,
-  MoreHorizontal,
   Plus,
   Search,
   Sparkles,
@@ -21,34 +18,48 @@ import {
   TrendingUp,
   UserRound,
   Users,
-  WandSparkles,
   Zap,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
 import type {
+  Activity,
   Audit,
   AuditAssumptions,
   ConsultantProfile,
   Lead,
   LeadCategory,
   LeadInteraction,
+  LeadStatus,
+  Proposal,
+  ProposalChannel,
+  ProposalContent,
   UpdateLeadRequest,
+  Usage,
   Viewer,
 } from '@hunter-leads/shared';
 import { AuditPanel } from './components/AuditPanel';
 import { LeadTable } from './components/LeadTable';
 import { Sidebar } from './components/Sidebar';
 import type { PageKey } from './components/Sidebar';
-import { demoProposal } from './data/demo';
+import { ProposalsPage } from './components/ProposalsPage';
+import { activityDetail, activityMeta, HistoryPage } from './components/HistoryPage';
+import { downloadCsv, leadsToCsv } from './lib/csv';
+import { relativeTime, statusLabels } from './lib/labels';
 import {
+  ApiError,
+  createProposal,
   getLeadInteractions,
+  getUsage,
+  listActivity,
   listAudits,
   listLeads,
+  listProposals,
+  markProposalSent,
   runAudit,
   saveProfile,
   searchLeads,
   updateAuditOpportunity,
   updateLead,
+  updateProposal,
 } from './lib/api';
 
 const pageMeta: Record<PageKey, { eyebrow: string; title: string }> = {
@@ -83,6 +94,16 @@ function initials(name: string) {
     .map((word) => word[0])
     .join('')
     .toUpperCase();
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof ApiError ? error.message : fallback;
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  if (hour >= 6 && hour < 12) return 'Buenos días';
+  return hour >= 12 && hour < 20 ? 'Buenas tardes' : 'Buenas noches';
 }
 
 function StatCard({
@@ -128,25 +149,47 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   const [notice, setNotice] = useState<string>();
   const [auditLoading, setAuditLoading] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
-  const [searchProvider, setSearchProvider] = useState<'demo' | 'google_places'>(
-    'demo',
-  );
-  const [query, setQuery] = useState('Clínicas dentales');
-  const [location, setLocation] = useState('Madrid');
+  const [usage, setUsage] = useState<Usage>();
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [selectedProposalId, setSelectedProposalId] = useState<string>();
+  const [proposalLoading, setProposalLoading] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [textFilter, setTextFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | LeadStatus>('all');
+  const [minRating, setMinRating] = useState(0);
+  const [query, setQuery] = useState('');
+  const [location, setLocation] = useState('');
   const hasPendingAudits = audits.some(
     (audit) => audit.status === 'queued' || audit.status === 'running',
   );
 
   useEffect(() => {
-    void Promise.allSettled([listLeads(), listAudits()]).then(
-      ([leadsResult, auditsResult]) => {
+    void Promise.allSettled([listLeads(), listAudits(), listProposals()]).then(
+      ([leadsResult, auditsResult, proposalsResult]) => {
         if (leadsResult.status === 'fulfilled') setLeads(leadsResult.value);
         else setNotice('No pudimos cargar los leads guardados.');
         if (auditsResult.status === 'fulfilled') setAudits(auditsResult.value);
         else setNotice('No pudimos cargar las auditorías guardadas.');
+        if (proposalsResult.status === 'fulfilled') {
+          setProposals(proposalsResult.value);
+        } else setNotice('No pudimos cargar las propuestas guardadas.');
       },
     );
   }, []);
+
+  useEffect(() => window.scrollTo(0, 0), [activePage]);
+
+  // El consumo y la actividad cambian con cada acción; se refrescan al navegar.
+  useEffect(() => {
+    void getUsage().then(setUsage).catch(() => undefined);
+    if (activePage === 'overview') {
+      void listActivity(30)
+        .then((items) => setActivity(items.slice(0, 5)))
+        .catch(() => undefined);
+    }
+  }, [activePage, audits, leads, proposals]);
 
   useEffect(() => {
     if (!hasPendingAudits) return;
@@ -203,12 +246,31 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
     };
   }, [hasPendingAudits]);
 
-  const filteredLeads = useMemo(
+  const refinedLeads = useMemo(() => {
+    const text = textFilter.trim().toLocaleLowerCase('es');
+    return leads.filter(
+      (lead) =>
+        (statusFilter === 'all' || lead.status === statusFilter) &&
+        lead.rating >= minRating &&
+        (!text ||
+          `${lead.name} ${lead.address}`.toLocaleLowerCase('es').includes(text)),
+    );
+  }, [leads, minRating, statusFilter, textFilter]);
+  const filteredLeads =
+    activeFilter === 'all'
+      ? refinedLeads
+      : refinedLeads.filter((lead) => lead.category === activeFilter);
+  const topLeads = useMemo(
     () =>
-      activeFilter === 'all'
-        ? leads
-        : leads.filter((lead) => lead.category === activeFilter),
-    [activeFilter, leads],
+      leads
+        .filter((lead) => !['won', 'dismissed'].includes(lead.status))
+        .sort(
+          (a, b) =>
+            Number(Boolean(a.website)) - Number(Boolean(b.website)) ||
+            b.reviewCount - a.reviewCount,
+        )
+        .slice(0, 4),
+    [leads],
   );
 
   const selectedLead = leads.find((lead) => lead.id === selectedLeadId);
@@ -222,6 +284,9 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   );
   const goldenOpportunities = leads.filter(
     (lead) => lead.category === 'golden_opportunity',
+  ).length;
+  const strongWithoutWebsite = leads.filter(
+    (lead) => !lead.website && lead.reviewCount > 50,
   ).length;
   const contactedLeads = leads.filter((lead) =>
     ['contacted', 'replied', 'won'].includes(lead.status),
@@ -243,7 +308,6 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           (existing) => !result.leads.some((lead) => lead.id === existing.id),
         ),
       ]);
-      setSearchProvider(result.provider);
       setActiveFilter('all');
       setNotice(`${result.leads.length} leads guardados en tu espacio.`);
       try {
@@ -251,8 +315,10 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
       } catch {
         setNotice('Leads guardados; no pudimos refrescar la lista completa.');
       }
-    } catch {
-      setNotice('La búsqueda no pudo completarse. Inténtalo de nuevo.');
+    } catch (error) {
+      setNotice(
+        errorMessage(error, 'La búsqueda no pudo completarse. Inténtalo de nuevo.'),
+      );
     } finally {
       setSearchLoading(false);
     }
@@ -273,6 +339,62 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           setNotice('No pudimos cargar el historial del lead.');
         }
       });
+  };
+
+  const openLead = (leadId: string) => {
+    const lead = leads.find((item) => item.id === leadId);
+    if (!lead) return;
+    setActivePage('prospecting');
+    handleSelectLead(lead);
+  };
+
+  const storeProposal = (proposal: Proposal) => {
+    setProposals((current) =>
+      current.some((item) => item.id === proposal.id)
+        ? current.map((item) => (item.id === proposal.id ? proposal : item))
+        : [proposal, ...current],
+    );
+  };
+
+  const refreshLeads = () =>
+    listLeads()
+      .then(setLeads)
+      .catch(() => setNotice('No pudimos refrescar la lista de leads.'));
+
+  const handleGenerateProposal = async (leadId: string) => {
+    setProposalLoading(true);
+    try {
+      const proposal = await createProposal(leadId);
+      storeProposal(proposal);
+      setSelectedProposalId(proposal.id);
+      setActivePage('proposals');
+      setNotice('Propuesta guardada. Revísala antes de enviarla.');
+      await refreshLeads();
+    } catch (error) {
+      setNotice(errorMessage(error, 'No pudimos generar la propuesta. Inténtalo de nuevo.'));
+    } finally {
+      setProposalLoading(false);
+    }
+  };
+
+  const handleSaveProposal = async (id: string, content: ProposalContent) => {
+    try {
+      storeProposal(await updateProposal(id, content));
+      setNotice('Propuesta actualizada.');
+    } catch (error) {
+      setNotice('No pudimos guardar la propuesta. Revisa los campos y los precios.');
+      throw error;
+    }
+  };
+
+  const handleProposalSent = async (id: string, channel: ProposalChannel) => {
+    try {
+      storeProposal(await markProposalSent(id, channel));
+      setNotice('Propuesta marcada como enviada.');
+      await refreshLeads();
+    } catch (error) {
+      setNotice(errorMessage(error, 'No pudimos actualizar la propuesta.'));
+    }
   };
 
   const storeAudit = (audit: Audit) => {
@@ -297,8 +419,10 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           ? 'La auditoría anterior falló; programamos un nuevo intento.'
           : 'Auditoría programada. Puedes seguir trabajando mientras termina.',
       );
-    } catch {
-      setNotice('No pudimos programar la auditoría. Inténtalo de nuevo.');
+    } catch (error) {
+      setNotice(
+        errorMessage(error, 'No pudimos programar la auditoría. Inténtalo de nuevo.'),
+      );
     } finally {
       setAuditLoading(false);
     }
@@ -374,8 +498,10 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
     <div className="page-stack">
       <section className="welcome-banner">
         <div>
-          <span className="eyebrow">Martes, 14 de julio</span>
-          <h1>Buenas tardes, {viewer.user.name.split(' ')[0]}.</h1>
+          <span className="eyebrow">
+            {new Date().toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })}
+          </span>
+          <h1>{greeting()}, {viewer.user.name.split(' ')[0]}.</h1>
           <p>
             Hay <strong>{goldenOpportunities} oportunidades prioritarias</strong>{' '}
             esperando tu próximo movimiento.
@@ -426,7 +552,7 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
         <section className="content-card overview-leads">
           <div className="card-heading">
             <div>
-              <span className="eyebrow">Últimos resultados</span>
+              <span className="eyebrow">Sin web y con más reseñas primero</span>
               <h2>Leads con mayor potencial</h2>
             </div>
             <button
@@ -438,7 +564,14 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
             </button>
           </div>
           <div className="compact-lead-list">
-            {leads.slice(0, 4).map((lead) => (
+            {topLeads.length === 0 ? (
+              <div className="empty-state">
+                <Target size={26} />
+                <strong>Aún no tienes leads</strong>
+                <span>Haz tu primera búsqueda para empezar.</span>
+              </div>
+            ) : null}
+            {topLeads.map((lead) => (
               <button
                 className="compact-lead"
                 key={lead.id}
@@ -480,47 +613,55 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
               <span className="eyebrow">En movimiento</span>
               <h2>Actividad reciente</h2>
             </div>
-            <MoreHorizontal size={18} />
+            <button className="text-button" onClick={() => setActivePage('history')} type="button">
+              Ver todo
+            </button>
           </div>
           <div className="timeline">
-            <div className="timeline__item timeline__item--blue">
-              <div><CircleCheck size={15} /></div>
-              <p>
-                Auditoría completada para <strong>Clínica Aurora</strong>
-                <span>Hace 18 minutos</span>
-              </p>
-            </div>
-            <div className="timeline__item timeline__item--violet">
-              <div><WandSparkles size={15} /></div>
-              <p>
-                Propuesta generada para <strong>Centro Velázquez</strong>
-                <span>Hace 2 horas</span>
-              </p>
-            </div>
-            <div className="timeline__item timeline__item--green">
-              <div><MessageCircle size={15} /></div>
-              <p>
-                Marcaste <strong>Castellana Smile</strong> como contactado
-                <span>Ayer, 17:42</span>
-              </p>
-            </div>
+            {activity.length === 0 ? (
+              <div className="empty-state"><span>Tu actividad aparecerá aquí.</span></div>
+            ) : null}
+            {activity.map((item) => {
+              const { icon: Icon, label, tone } = activityMeta[item.type];
+              return (
+                <div className={`timeline__item timeline__item--${tone}`} key={item.id}>
+                  <div><Icon size={15} /></div>
+                  <p>
+                    <strong>{label}</strong> · {activityDetail(item)}
+                    <span>{relativeTime(item.createdAt)}</span>
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </aside>
       </div>
 
-      <section className="insight-banner">
-        <div className="insight-banner__icon"><Sparkles size={20} /></div>
-        <div>
-          <span>Insight de la semana</span>
-          <strong>
-            Los negocios sin web y con más de 50 reseñas tienen prioridad alta.
-          </strong>
-          <p>Has encontrado 9 perfiles que cumplen esta señal de oportunidad.</p>
-        </div>
-        <button onClick={() => setActivePage('prospecting')} type="button">
-          Revisar oportunidades <ArrowRight size={15} />
-        </button>
-      </section>
+      {strongWithoutWebsite > 0 ? (
+        <section className="insight-banner">
+          <div className="insight-banner__icon"><Sparkles size={20} /></div>
+          <div>
+            <span>Por dónde empezar</span>
+            <strong>
+              Los negocios sin web y con más de 50 reseñas tienen prioridad alta.
+            </strong>
+            <p>
+              {strongWithoutWebsite === 1
+                ? 'Tienes 1 lead que cumple esta señal.'
+                : `Tienes ${strongWithoutWebsite} leads que cumplen esta señal.`}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              setActiveFilter('golden_opportunity');
+              setActivePage('prospecting');
+            }}
+            type="button"
+          >
+            Revisar oportunidades <ArrowRight size={15} />
+          </button>
+        </section>
+      ) : null}
     </div>
   );
 
@@ -579,21 +720,28 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
         <section className="content-card results-card">
           <div className="results-toolbar">
             <div>
-              <span className="eyebrow">Resultados inteligentes</span>
+              <span className="eyebrow">Tus leads</span>
               <h2>
-                {leads.length} negocios encontrados
+                {leads.length} negocios guardados
                 <small>
                   <span className="live-dot" />
-                  {searchProvider === 'demo' ? 'Modo demostración' : 'Google Places'}
+                  {usage?.mode === 'live' ? 'Google Places' : 'Modo demostración'}
                 </small>
               </h2>
             </div>
             <div className="toolbar-actions">
-              <button className="secondary-button" type="button">
+              <button
+                className="secondary-button"
+                disabled={filteredLeads.length === 0}
+                onClick={() =>
+                  downloadCsv(
+                    `leads-${new Date().toISOString().slice(0, 10)}.csv`,
+                    leadsToCsv(filteredLeads),
+                  )
+                }
+                type="button"
+              >
                 <Download size={15} /> Exportar
-              </button>
-              <button className="icon-button" type="button" aria-label="Vista de lista">
-                <LayoutGrid size={17} />
               </button>
             </div>
           </div>
@@ -610,16 +758,57 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
                   {option.label}
                   <span>
                     {option.value === 'all'
-                      ? leads.length
-                      : leads.filter((lead) => lead.category === option.value).length}
+                      ? refinedLeads.length
+                      : refinedLeads.filter((lead) => lead.category === option.value).length}
                   </span>
                 </button>
               ))}
             </div>
-            <button className="secondary-button compact-button" type="button">
+            <button
+              aria-expanded={filtersOpen}
+              className="secondary-button compact-button"
+              onClick={() => setFiltersOpen((open) => !open)}
+              type="button"
+            >
               <ListFilter size={15} /> Filtros
             </button>
           </div>
+          {filtersOpen ? (
+            <div className="filter-panel">
+              <label>
+                <span>Nombre o dirección</span>
+                <input onChange={(event) => setTextFilter(event.target.value)} type="search" value={textFilter} />
+              </label>
+              <label>
+                <span>Estado</span>
+                <select onChange={(event) => setStatusFilter(event.target.value as 'all' | LeadStatus)} value={statusFilter}>
+                  <option value="all">Todos</option>
+                  {Object.entries(statusLabels).map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>Valoración mínima</span>
+                <select onChange={(event) => setMinRating(Number(event.target.value))} value={minRating}>
+                  <option value={0}>Cualquiera</option>
+                  <option value={4}>4,0 o más</option>
+                  <option value={4.5}>4,5 o más</option>
+                </select>
+              </label>
+              <button
+                className="text-button"
+                onClick={() => {
+                  setTextFilter('');
+                  setStatusFilter('all');
+                  setMinRating(0);
+                }}
+                type="button"
+              >
+                Limpiar
+              </button>
+            </div>
+          ) : null}
 
           <LeadTable
             leads={filteredLeads}
@@ -636,6 +825,8 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           lead={selectedLead}
           loading={auditLoading}
           onClose={() => setPanelOpen(false)}
+          generatingProposal={proposalLoading}
+          onGenerateProposal={handleGenerateProposal}
           onRunAudit={handleRunAudit}
           onSaveLead={handleSaveLead}
           onUpdateOpportunity={handleUpdateOpportunity}
@@ -730,105 +921,6 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
     </div>
   );
 
-  const renderProposals = () => (
-    <div className="page-stack">
-      <section className="page-intro">
-        <div>
-          <span className="eyebrow">Asistente comercial</span>
-          <h1>Propuestas honestas, específicas y listas para enviar.</h1>
-          <p>
-            La IA combina hallazgos reales con tus capacidades profesionales sin
-            prometer resultados que no puedas respaldar.
-          </p>
-        </div>
-        <button className="primary-button" type="button">
-          <WandSparkles size={16} /> Generar propuesta
-        </button>
-      </section>
-      <section className="proposal-layout">
-        <article className="content-card proposal-preview">
-          <div className="proposal-preview__header">
-            <div>
-              <span className="category-badge category-badge--active">Borrador IA</span>
-              <h2>{demoProposal.subject}</h2>
-              <p>Para Clínica Dental Aurora · Generada hace 2 horas</p>
-            </div>
-            <button className="icon-button" type="button"><MoreHorizontal size={18} /></button>
-          </div>
-          <div className="proposal-body">
-            <span className="eyebrow">Resumen ejecutivo</span>
-            <p>{demoProposal.executiveSummary}</p>
-            <span className="eyebrow">Entregables recomendados</span>
-            <ul>
-              {demoProposal.deliverables.map((item) => (
-                <li key={item}><Check size={15} />{item}</li>
-              ))}
-            </ul>
-            <div className="price-range">
-              <span>Inversión orientativa</span>
-              <strong>
-                {demoProposal.estimatedPrice.from.toLocaleString('es-ES')} € –{' '}
-                {demoProposal.estimatedPrice.to.toLocaleString('es-ES')} €
-              </strong>
-            </div>
-          </div>
-          <div className="proposal-actions">
-            <button className="secondary-button" type="button"><Mail size={15} /> Ver email</button>
-            <button className="secondary-button" type="button"><MessageCircle size={15} /> Ver WhatsApp</button>
-            <button className="primary-button" type="button">Revisar propuesta <ArrowRight size={15} /></button>
-          </div>
-        </article>
-        <aside className="proposal-side">
-          <div className="content-card">
-            <span className="eyebrow">Estado del pipeline</span>
-            <h2>4 propuestas este mes</h2>
-            <div className="pipeline-bars">
-              <span><i style={{ width: '100%' }} />Borradores <strong>2</strong></span>
-              <span><i style={{ width: '58%' }} />Enviadas <strong>1</strong></span>
-              <span><i style={{ width: '32%' }} />Respondidas <strong>1</strong></span>
-            </div>
-          </div>
-          <div className="tip-card">
-            <Sparkles size={19} />
-            <div><strong>Consejo</strong><p>Las propuestas revisadas manualmente obtienen mejores respuestas que los envíos automáticos.</p></div>
-          </div>
-        </aside>
-      </section>
-    </div>
-  );
-
-  const renderHistory = () => (
-    <div className="page-stack narrow-page">
-      <section className="page-intro">
-        <div>
-          <span className="eyebrow">Registro centralizado</span>
-          <h1>Historial de actividad</h1>
-          <p>Cada búsqueda, diagnóstico y contacto queda ordenado en un único lugar.</p>
-        </div>
-        <button className="secondary-button" type="button"><ChevronDown size={15} /> Últimos 30 días</button>
-      </section>
-      <section className="content-card history-list">
-        {[
-          ['Hoy, 16:42', 'Propuesta generada', 'Centro Odontológico Velázquez', WandSparkles],
-          ['Hoy, 14:18', 'Auditoría completada', 'Clínica Dental Aurora', Zap],
-          ['Ayer, 17:42', 'Lead marcado como contactado', 'Castellana Smile Lab', MessageCircle],
-          ['Ayer, 10:06', 'Búsqueda completada', 'Clínicas dentales en Madrid', Search],
-          ['12 jul, 18:15', 'Perfil profesional actualizado', 'Especialidades y experiencia', UserRound],
-        ].map(([date, title, detail, Icon]) => {
-          const ActivityIcon = Icon as LucideIcon;
-          return (
-            <article className="history-item" key={`${String(date)}-${String(title)}`}>
-              <span>{String(date)}</span>
-              <div className="history-item__icon"><ActivityIcon size={17} /></div>
-              <div><strong>{String(title)}</strong><p>{String(detail)}</p></div>
-              <button className="icon-button" type="button"><MoreHorizontal size={17} /></button>
-            </article>
-          );
-        })}
-      </section>
-    </div>
-  );
-
   const renderProfile = () => (
     <div className="page-stack narrow-page">
       <section className="page-intro">
@@ -856,7 +948,7 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
             <label className="form-field--wide"><span>Correo de contacto</span><input defaultValue={viewer.profile!.contactEmail} name="contactEmail" required type="email" /></label>
             <label className="form-field--wide"><span>Especialidades separadas por comas</span><input defaultValue={viewer.profile!.specialties.join(', ')} name="specialties" required /></label>
             <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea defaultValue={viewer.profile!.experience} minLength={20} name="experience" required rows={5} /><small>La IA solo utilizará capacidades que declares aquí.</small></label>
-            <label className="form-field--wide"><span>CV o experiencia ampliada (opcional)</span><textarea defaultValue={viewer.profile!.cvText ?? ''} name="cvText" rows={5} /></label>
+            <label className="form-field--wide"><span>CV o experiencia ampliada (opcional)</span><textarea defaultValue={viewer.profile!.cvText ?? ''} name="cvText" rows={5} /><small>También se envía a la IA al generar propuestas.</small></label>
           </div>
         </form>
       </section>
@@ -868,8 +960,20 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
       case 'overview': return renderOverview();
       case 'prospecting': return renderProspecting();
       case 'audits': return renderAudits();
-      case 'proposals': return renderProposals();
-      case 'history': return renderHistory();
+      case 'proposals': return (
+        <ProposalsPage
+          generating={proposalLoading}
+          leads={leads}
+          onGenerate={handleGenerateProposal}
+          onNotice={setNotice}
+          onSave={handleSaveProposal}
+          onSelect={setSelectedProposalId}
+          onSent={handleProposalSent}
+          proposals={proposals}
+          selectedId={selectedProposalId}
+        />
+      );
+      case 'history': return <HistoryPage onOpenLead={openLead} />;
       case 'profile': return renderProfile();
     }
   };
@@ -883,6 +987,7 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNavigate={setActivePage}
         onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
+        usage={usage}
       />
       <div className="app-content">
         <header className="topbar">
@@ -901,14 +1006,38 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
             </div>
           </div>
           <div className="topbar__actions">
-            <button aria-label="Buscar" className="icon-button" type="button"><Search size={18} /></button>
-            <button aria-label="Notificaciones" className="icon-button notification-button" type="button"><Bell size={18} /><span /></button>
+            <button aria-label="Buscar negocios" className="icon-button" onClick={() => setActivePage('prospecting')} type="button"><Search size={18} /></button>
+            <button aria-label="Ver historial" className="icon-button" onClick={() => setActivePage('history')} type="button"><History size={18} /></button>
             <div className="topbar__divider" />
-            <button className="user-menu" onClick={() => void onSignOut()} title="Cerrar sesión" type="button">
-              <span className="user-menu__avatar">{initials(viewer.user.name)}</span>
-              <span><strong>{viewer.user.name}</strong><small>{viewer.workspace!.name}</small></span>
-              <ChevronDown size={14} />
-            </button>
+            <div className="user-menu-wrap">
+              <button
+                aria-expanded={userMenuOpen}
+                aria-label="Menú de usuario"
+                className="user-menu"
+                onClick={() => setUserMenuOpen((open) => !open)}
+                type="button"
+              >
+                <span className="user-menu__avatar">{initials(viewer.user.name)}</span>
+                <span><strong>{viewer.user.name}</strong><small>{viewer.workspace!.name}</small></span>
+                <ChevronDown size={14} />
+              </button>
+              {userMenuOpen ? (
+                <div className="user-menu__panel">
+                  <button
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      setActivePage('profile');
+                    }}
+                    type="button"
+                  >
+                    <UserRound size={14} /> Mi perfil
+                  </button>
+                  <button onClick={() => void onSignOut()} type="button">
+                    <LogOut size={14} /> Cerrar sesión
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </header>
         <main className="page-content">

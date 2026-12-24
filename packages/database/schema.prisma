@@ -124,6 +124,7 @@ model Workspace {
   proposals    Proposal[]
   interactions Interaction[]
   usageEvents  UsageEvent[]
+  searchRuns   SearchRun[]
   createdAt    DateTime            @default(now())
   updatedAt    DateTime            @updatedAt
 }
@@ -239,6 +240,8 @@ model Proposal {
   currency         String           @default("EUR")
   emailCopy        String           @db.Text
   whatsappCopy     String           @db.Text
+  sentAt           DateTime?
+  sentChannel      InteractionType?
   workspace        Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lead             Lead             @relation(fields: [leadId, workspaceId], references: [id, workspaceId], onDelete: Cascade)
   audit            Audit?           @relation(fields: [auditId, workspaceId], references: [id, workspaceId], onDelete: Restrict)
@@ -265,6 +268,19 @@ model Interaction {
   @@index([workspaceId, createdAt])
   @@index([leadId, createdAt])
   @@index([membershipId])
+}
+
+model SearchRun {
+  id          String    @id @default(cuid())
+  workspaceId String
+  query       String
+  location    String
+  provider    String
+  resultCount Int
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
 }
 
 model UsageEvent {

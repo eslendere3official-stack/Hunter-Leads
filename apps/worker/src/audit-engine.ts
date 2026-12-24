@@ -45,11 +45,16 @@ export interface AuditExecutionResult {
   rawProviderData: Prisma.InputJsonObject;
 }
 
-const mobileSignalKeys = ['viewport', 'font-size', 'tap-targets', 'content-width'];
-const conversionSignalKeys = ['tap-targets', 'link-name', 'label', 'button-name'];
+// Identificadores vigentes en Lighthouse 13; font-size y tap-targets ya no existen.
+const mobileSignalKeys = ['viewport-insight', 'meta-viewport', 'target-size'];
+const conversionSignalKeys = ['target-size', 'link-name', 'label', 'button-name'];
 
-function score(value: number | null | undefined, fallback: number) {
-  return Math.min(100, Math.max(0, Math.round((value ?? fallback / 100) * 100)));
+function score(category: LighthouseCategory | undefined, name: string) {
+  // Sin medición no hay puntuación: es preferible fallar a inventar un valor.
+  if (typeof category?.score !== 'number') {
+    throw new Error(`PageSpeed no pudo medir la categoría ${name}.`);
+  }
+  return Math.min(100, Math.max(0, Math.round(category.score * 100)));
 }
 
 function averageAuditScore(
@@ -68,10 +73,10 @@ function averageAuditScore(
 
 function strategyScores(categories: Record<string, LighthouseCategory>) {
   return {
-    performance: score(categories.performance?.score, 50),
-    accessibility: score(categories.accessibility?.score, 65),
-    bestPractices: score(categories['best-practices']?.score, 65),
-    seo: score(categories.seo?.score, 65),
+    performance: score(categories.performance, 'performance'),
+    accessibility: score(categories.accessibility, 'accessibility'),
+    bestPractices: score(categories['best-practices'], 'best-practices'),
+    seo: score(categories.seo, 'seo'),
   };
 }
 
@@ -178,7 +183,7 @@ async function requestPageSpeed(
   }
 
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(workerEnv.EXTERNAL_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(workerEnv.PAGESPEED_TIMEOUT_MS),
   });
   if (!response.ok) {
     throw new Error(`PageSpeed respondió con estado ${response.status}.`);
@@ -207,6 +212,9 @@ export async function executeWebsiteAudit(
   if (workerEnv.INTEGRATIONS_MODE !== 'live') {
     return deterministicDemo(website, assumptions);
   }
+  if (!workerEnv.PAGESPEED_API_KEY) {
+    throw new Error('Falta configurar PAGESPEED_API_KEY en el worker.');
+  }
 
   const [mobile, desktop] = await Promise.all([
     requestPageSpeed(website, 'mobile'),
@@ -217,13 +225,13 @@ export async function executeWebsiteAudit(
     mobile: averageAuditScore(
       mobile.audits,
       mobileSignalKeys,
-      50,
+      mobile.categories.accessibility,
     ),
     seo: mobile.categories.seo,
     conversion: averageAuditScore(
       mobile.audits,
       conversionSignalKeys,
-      55,
+      mobile.categories.accessibility,
     ),
   };
   const strategies = {

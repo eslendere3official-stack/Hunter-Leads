@@ -6,8 +6,9 @@ export class AppError extends Error {
     message: string,
     public readonly statusCode = 500,
     public readonly code = 'INTERNAL_ERROR',
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'AppError';
   }
 }
@@ -23,10 +24,17 @@ export const notFoundHandler: RequestHandler = (request, response) => {
 
 export const errorHandler: ErrorRequestHandler = (
   error: unknown,
-  _request,
+  request,
   response,
   _next,
 ) => {
+  // Los fallos del servidor y de los proveedores deben poder diagnosticarse en los logs.
+  if (!(error instanceof ZodError)) {
+    if (!(error instanceof AppError) || error.statusCode >= 500) {
+      request.log?.error({ err: error }, 'La solicitud falló');
+    }
+  }
+
   if (error instanceof ZodError) {
     response.status(400).json({
       error: {

@@ -25,6 +25,7 @@ interface GooglePlace {
   rating?: number;
   userRatingCount?: number;
   nationalPhoneNumber?: string;
+  internationalPhoneNumber?: string;
   websiteUri?: string;
 }
 
@@ -110,6 +111,8 @@ function normalizePlace(place: GooglePlace, index: number): Lead {
   const website = place.websiteUri?.startsWith('http')
     ? place.websiteUri
     : undefined;
+  // El formato internacional permite abrir WhatsApp en cualquier país.
+  const phone = place.internationalPhoneNumber ?? place.nationalPhoneNumber;
 
   return {
     id: place.id ?? `google-${randomUUID()}`,
@@ -118,7 +121,7 @@ function normalizePlace(place: GooglePlace, index: number): Lead {
     address: place.formattedAddress ?? 'Dirección no disponible',
     rating: Math.min(5, Math.max(0, place.rating ?? 0)),
     reviewCount: Math.max(0, place.userRatingCount ?? 0),
-    ...(place.nationalPhoneNumber ? { phone: place.nationalPhoneNumber } : {}),
+    ...(phone ? { phone } : {}),
     ...(website ? { website } : {}),
     status: 'new',
   };
@@ -143,8 +146,13 @@ function serializeLead(lead: DatabaseLead): Lead {
 async function discoverLeads(
   input: SearchLeadsRequest,
 ): Promise<SearchLeadsResponse> {
-  if (env.INTEGRATIONS_MODE !== 'live' || !env.GOOGLE_MAPS_API_KEY) {
-    return demoSearch(input);
+  if (env.INTEGRATIONS_MODE !== 'live') return demoSearch(input);
+  if (!env.GOOGLE_MAPS_API_KEY) {
+    throw new AppError(
+      'Falta configurar GOOGLE_MAPS_API_KEY para buscar negocios.',
+      503,
+      'PLACES_NOT_CONFIGURED',
+    );
   }
 
   const response = await fetch(
@@ -161,6 +169,7 @@ async function discoverLeads(
           'places.rating',
           'places.userRatingCount',
           'places.nationalPhoneNumber',
+          'places.internationalPhoneNumber',
           'places.websiteUri',
         ].join(','),
       },
@@ -178,6 +187,11 @@ async function discoverLeads(
       'No se pudo completar la búsqueda con Google Places.',
       502,
       'PLACES_PROVIDER_ERROR',
+      {
+        cause: new Error(
+          `Google Places ${response.status}: ${(await response.text()).slice(0, 500)}`,
+        ),
+      },
     );
   }
 
@@ -237,6 +251,15 @@ export async function searchAndPersistLeads(
       ),
     );
 
+    await transaction.searchRun.create({
+      data: {
+        workspaceId,
+        query: input.query,
+        location: input.location,
+        provider: discovered.provider,
+        resultCount: leads.length,
+      },
+    });
     return leads;
   });
 

@@ -1,4 +1,5 @@
 import type {
+  Activity,
   Audit,
   AuditAssumptions,
   ConsultantProfile,
@@ -6,9 +7,13 @@ import type {
   Lead,
   LeadInteraction,
   OnboardingRequest,
+  Proposal,
+  ProposalChannel,
+  ProposalContent,
   SearchLeadsRequest,
   SearchLeadsResponse,
   UpdateLeadRequest,
+  Usage,
   Viewer,
 } from '@hunter-leads/shared';
 import {
@@ -16,13 +21,16 @@ import {
   consultantProfileSchema,
   leadInteractionsResponseSchema,
   leadSchema,
+  listActivityResponseSchema,
   listAuditsResponseSchema,
   listLeadsResponseSchema,
+  listProposalsResponseSchema,
+  proposalSchema,
   searchLeadsResponseSchema,
+  usageSchema,
   viewerSchema,
 } from '@hunter-leads/shared';
-
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
+import { API_URL } from './api-url';
 
 export class ApiError extends Error {
   constructor(
@@ -35,9 +43,13 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<unknown> {
+async function request(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = 15_000,
+): Promise<unknown> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 12_000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${API_URL}${path}`, {
@@ -175,4 +187,53 @@ export async function updateAuditOpportunity(
       },
     ),
   );
+}
+
+export async function listProposals(): Promise<Proposal[]> {
+  return listProposalsResponseSchema.parse(await request('/api/v1/proposals'))
+    .proposals;
+}
+
+export async function createProposal(leadId: string): Promise<Proposal> {
+  return proposalSchema.parse(
+    await request(
+      '/api/v1/proposals',
+      { method: 'POST', body: JSON.stringify({ leadId }) },
+      60_000,
+    ),
+  );
+}
+
+export async function updateProposal(
+  proposalId: string,
+  content: ProposalContent,
+): Promise<Proposal> {
+  return proposalSchema.parse(
+    await request(`/api/v1/proposals/${encodeURIComponent(proposalId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(content),
+    }),
+  );
+}
+
+export async function markProposalSent(
+  proposalId: string,
+  channel: ProposalChannel,
+): Promise<Proposal> {
+  return proposalSchema.parse(
+    await request(`/api/v1/proposals/${encodeURIComponent(proposalId)}/sent`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    }),
+  );
+}
+
+export async function listActivity(days: number): Promise<Activity[]> {
+  return listActivityResponseSchema.parse(
+    await request(`/api/v1/activity?days=${days}`),
+  ).activity;
+}
+
+export async function getUsage(): Promise<Usage> {
+  return usageSchema.parse(await request('/api/v1/usage'));
 }

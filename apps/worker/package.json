@@ -8,13 +8,14 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test src/audit-engine.test.ts"
+    "test": "tsx --test src/audit-engine.test.ts src/pagespeed.test.ts"
   },
   "dependencies": {
     "@hunter-leads/database": "^0.1.0",
     "@hunter-leads/shared": "*",
-    "bullmq": "^5.80.2",
+    "bullmq": "^6.9.1",
     "dotenv": "^17.4.2",
+    "ioredis": "^6.2.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { defaultAuditAssumptions } from '@hunter-leads/shared';
-import { executeWebsiteAudit } from './audit-engine.js';
+
+process.env.DATABASE_URL ??= 'postgresql://unused';
+const { executeWebsiteAudit } = await import('./audit-engine.js');
 
 test('demo audits are deterministic and include mobile and desktop strategies', async () => {
   const first = await executeWebsiteAudit(

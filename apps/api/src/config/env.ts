@@ -14,12 +14,21 @@ const booleanFromEnv = z.preprocess(
   z.boolean(),
 );
 
+const urlWithDefault = (fallback: string) =>
+  z.preprocess(
+    (value) => value || process.env.RENDER_EXTERNAL_URL || fallback,
+    z.url(),
+  );
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(4000),
-    APP_ORIGIN: z.url().default('http://localhost:5173'),
-    AUTH_BASE_URL: z.url().default('http://localhost:4000'),
+    // Render publica RENDER_EXTERNAL_URL; sirve de valor por defecto en producción.
+    APP_ORIGIN: urlWithDefault('http://localhost:5173'),
+    AUTH_BASE_URL: urlWithDefault('http://localhost:4000'),
+    // Carpeta con la web compilada. Si se define, la API también sirve la web.
+    WEB_DIST_DIR: optionalSecret,
     DATABASE_URL: z.string().min(1),
     BETTER_AUTH_SECRET: z.string().min(32),
     AUTH_ALLOW_PUBLIC_REGISTRATION: booleanFromEnv,
@@ -55,7 +64,13 @@ const envSchema = z
     GOOGLE_MAPS_API_KEY: optionalSecret,
     PAGESPEED_API_KEY: optionalSecret,
     GEMINI_API_KEY: optionalSecret,
-    GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash'),
+    GEMINI_MODEL: z.string().min(1).default('gemini-3.8-flash'),
+    GEMINI_TIMEOUT_MS: z.coerce
+      .number()
+      .int()
+      .min(1_000)
+      .max(120_000)
+      .default(45_000),
     REDIS_URL: z.url().default('redis://localhost:6379'),
     REDIS_SOCKET_PATH: optionalSecret,
     AUDIT_JOB_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),

@@ -13,12 +13,13 @@ const workerEnvSchema = z
     REDIS_SOCKET_PATH: optionalSecret,
     INTEGRATIONS_MODE: z.enum(['demo', 'live']).default('demo'),
     PAGESPEED_API_KEY: optionalSecret,
-    EXTERNAL_REQUEST_TIMEOUT_MS: z.coerce
+    // Lighthouse tarda con frecuencia más de 20 segundos por estrategia.
+    PAGESPEED_TIMEOUT_MS: z.coerce
       .number()
       .int()
       .min(1_000)
-      .max(60_000)
-      .default(10_000),
+      .max(90_000)
+      .default(75_000),
     AUDIT_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(3),
     AUDIT_JOB_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(3),
     AUDIT_LEASE_TIMEOUT_MS: z.coerce
@@ -27,15 +28,6 @@ const workerEnvSchema = z
       .min(30_000)
       .max(900_000)
       .default(120_000),
-  })
-  .superRefine((value, context) => {
-    if (value.INTEGRATIONS_MODE === 'live' && !value.PAGESPEED_API_KEY) {
-      context.addIssue({
-        code: 'custom',
-        message: 'PAGESPEED_API_KEY es obligatoria en modo live.',
-        path: ['PAGESPEED_API_KEY'],
-      });
-    }
   });
 
 export const workerEnv = workerEnvSchema.parse(process.env);

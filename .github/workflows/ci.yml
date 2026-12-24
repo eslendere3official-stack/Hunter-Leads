@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hunter_leads
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 5s --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hunter_leads
+      BETTER_AUTH_SECRET: solo-para-pruebas-solo-para-pruebas-123
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run db:deploy
+      - run: npm run test:integration
+      - run: npm audit --omit=dev --audit-level=high
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t hunter-leads .
+      # Comprueba que la imagen final, sin dependencias de desarrollo, arranca.
+      - name: Arranque de la imagen
+        run: |
+          docker network create hl
+          docker run -d --name db --network hl -e POSTGRES_PASSWORD=postgres postgres:17
+          docker run -d --name redis --network hl redis:7
+          until docker exec db pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done
+          cat > app.env <<'ENV'
+          DATABASE_URL=postgresql://postgres:postgres@db:5432/postgres
+          REDIS_URL=redis://redis:6379
+          BETTER_AUTH_SECRET=solo-para-pruebas-solo-para-pruebas-123
+          ENV
+          docker run --rm --network hl --env-file app.env hunter-leads npm run db:deploy
+          docker run -d --name worker --network hl --env-file app.env hunter-leads node apps/worker/dist/index.js
+          docker run -d --name app --network hl --env-file app.env -p 4000:4000 hunter-leads
+          sleep 5
+          curl --fail --retry 10 --retry-connrefused http://localhost:4000/api/health
+          curl --fail http://localhost:4000/ | grep '<div id="root">'
+          test "$(docker inspect -f '{{.State.Running}}' worker)" = true
+      - if: failure()
+        run: docker logs app; docker logs worker
