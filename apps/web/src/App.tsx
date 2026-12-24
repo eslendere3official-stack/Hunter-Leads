@@ -179,7 +179,11 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
     );
   }, []);
 
-  useEffect(() => window.scrollTo(0, 0), [activePage]);
+  // Con llaves: en Chrome reciente scrollTo devuelve una promesa y React la
+  // trataría como función de limpieza.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activePage]);
 
   // El consumo y la actividad cambian con cada acción; se refrescan al navegar.
   useEffect(() => {
