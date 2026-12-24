@@ -6,10 +6,15 @@ import {
   startAuditDispatcher,
   stopAuditDispatcher,
 } from './services/audit-dispatcher.js';
+import { warmPlacesIndex } from './services/overture-places.js';
 import { prisma } from '@hunter-leads/database';
 
 const server = app.listen(env.PORT, () => {
   startAuditDispatcher();
+  // Adelanta la carga del catálogo para que la primera búsqueda no espere.
+  if (env.INTEGRATIONS_MODE === 'live') {
+    warmPlacesIndex().catch((error: unknown) => console.warn('Overture Maps:', error));
+  }
   console.info(`Hunter Leads API disponible en http://localhost:${env.PORT}`);
 });
 

@@ -1,16 +1,12 @@
 import { z } from 'zod';
+import { businessKindSchema, skillSchema } from './business.js';
 
 export const consultantProfileSchema = z.object({
   displayName: z.string().trim().min(2).max(80),
-  brandName: z.string().trim().min(2).max(100),
-  contactEmail: z.email(),
-  specialties: z.array(z.string().trim().min(2).max(50)).min(1).max(12),
-  experience: z.string().trim().min(20).max(5_000),
-  cvText: z.string().trim().max(20_000).optional(),
-});
-
-export const onboardingRequestSchema = consultantProfileSchema.extend({
-  workspaceName: z.string().trim().min(2).max(100),
+  skills: z.array(skillSchema).max(20),
+  sectors: z.array(businessKindSchema).max(20),
+  /** Resumen opcional escrito por la persona. El CV nunca se envía ni se guarda. */
+  experience: z.string().trim().max(1_000),
 });
 
 export const viewerSchema = z.object({
@@ -33,5 +29,4 @@ export const viewerSchema = z.object({
 });
 
 export type ConsultantProfile = z.infer<typeof consultantProfileSchema>;
-export type OnboardingRequest = z.infer<typeof onboardingRequestSchema>;
 export type Viewer = z.infer<typeof viewerSchema>;

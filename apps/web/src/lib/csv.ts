@@ -1,5 +1,6 @@
 import type { Lead } from '@hunter-leads/shared';
-import { categoryLabels, statusLabels } from './labels';
+import { kindInfo } from '@hunter-leads/shared';
+import { statusLabels } from './labels';
 
 function cell(value: string | number) {
   const text = String(value);
@@ -17,14 +18,14 @@ export function leadsToCsv(leads: Lead[]) {
     lead.name,
     lead.address,
     lead.phone ?? '',
+    lead.email ?? '',
     lead.website ?? '',
-    lead.rating,
-    lead.reviewCount,
-    categoryLabels[lead.category],
+    lead.socials.join(' '),
+    lead.kind ? kindInfo[lead.kind].singular : '',
     statusLabels[lead.status],
   ]);
   return [
-    ['Negocio', 'Dirección', 'Teléfono', 'Web', 'Valoración', 'Reseñas', 'Categoría', 'Estado'],
+    ['Negocio', 'Dirección', 'Teléfono', 'Correo', 'Web', 'Redes', 'Tipo', 'Estado'],
     ...rows,
   ]
     .map((row) => row.map(cell).join(','))

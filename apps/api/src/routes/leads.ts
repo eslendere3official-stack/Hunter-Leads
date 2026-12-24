@@ -1,13 +1,9 @@
-import {
-  searchLeadsRequestSchema,
-  updateLeadRequestSchema,
-} from '@hunter-leads/shared';
+import { updateLeadRequestSchema } from '@hunter-leads/shared';
 import { Router } from 'express';
 import { getWorkspaceContext } from '../middleware/auth-context.js';
 import {
   listLeadInteractions,
   listLeads,
-  searchAndPersistLeads,
   updateLead,
 } from '../services/lead-service.js';
 
@@ -17,16 +13,6 @@ leadsRouter.get('/', async (_request, response, next) => {
   try {
     const workspace = getWorkspaceContext(response);
     response.json({ leads: await listLeads(workspace.id) });
-  } catch (error) {
-    next(error);
-  }
-});
-
-leadsRouter.post('/search', async (request, response, next) => {
-  try {
-    const input = searchLeadsRequestSchema.parse(request.body);
-    const workspace = getWorkspaceContext(response);
-    response.json(await searchAndPersistLeads(input, workspace.id));
   } catch (error) {
     next(error);
   }

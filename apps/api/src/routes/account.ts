@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { prisma } from '@hunter-leads/database';
 import {
+  businessKinds,
   consultantProfileSchema,
-  onboardingRequestSchema,
+  skills,
+  type ConsultantProfile,
 } from '@hunter-leads/shared';
 import { Router } from 'express';
 import { googleAuthEnabled } from '../auth.js';
@@ -11,7 +13,6 @@ import {
   getWorkspaceContext,
   requireWorkspace,
 } from '../middleware/auth-context.js';
-import { AppError } from '../middleware/error-handler.js';
 
 export const accountRouter = Router();
 
@@ -35,20 +36,34 @@ function slugify(value: string) {
 
 function serializeProfile(profile: {
   displayName: string;
-  brandName: string;
-  contactEmail: string;
-  specialties: string[];
+  skills: string[];
+  sectors: string[];
   experience: string;
-  cvText: string | null;
-}) {
+}): ConsultantProfile {
   return {
     displayName: profile.displayName,
-    brandName: profile.brandName,
-    contactEmail: profile.contactEmail,
-    specialties: profile.specialties,
-    experience: profile.experience,
-    ...(profile.cvText ? { cvText: profile.cvText } : {}),
+    skills: skills.filter((skill) => profile.skills.includes(skill)),
+    sectors: businessKinds.filter((kind) => profile.sectors.includes(kind)),
+    experience: profile.experience.slice(0, 1_000),
   };
+}
+
+/** El espacio se crea solo al entrar: no se pide ningún dato antes de buscar. */
+async function ensureWorkspace(user: ReturnType<typeof getSessionContext>['user']) {
+  const where = { userId: user.id };
+  if (await prisma.workspaceMember.findUnique({ where })) return;
+  try {
+    await prisma.workspace.create({
+      data: {
+        name: user.name,
+        slug: slugify(user.name),
+        members: { create: { userId: user.id, role: 'OWNER' } },
+      },
+    });
+  } catch (error) {
+    // Dos pestañas a la vez: la otra petición ya lo creó.
+    if (!(await prisma.workspaceMember.findUnique({ where }))) throw error;
+  }
 }
 
 async function viewerFor(user: ReturnType<typeof getSessionContext>['user']) {
@@ -82,55 +97,9 @@ async function viewerFor(user: ReturnType<typeof getSessionContext>['user']) {
 
 accountRouter.get('/me', async (_request, response, next) => {
   try {
-    response.json(await viewerFor(getSessionContext(response).user));
-  } catch (error) {
-    next(error);
-  }
-});
-
-accountRouter.post('/onboarding', async (request, response, next) => {
-  try {
-    const input = onboardingRequestSchema.parse(request.body);
     const { user } = getSessionContext(response);
-    const existingMembership = await prisma.workspaceMember.findFirst({
-      where: { userId: user.id },
-      select: { id: true },
-    });
-
-    if (existingMembership) {
-      throw new AppError(
-        'Tu espacio de trabajo ya fue creado.',
-        409,
-        'ONBOARDING_ALREADY_COMPLETED',
-      );
-    }
-
-    await prisma.$transaction(async (transaction) => {
-      const workspace = await transaction.workspace.create({
-        data: { name: input.workspaceName, slug: slugify(input.workspaceName) },
-      });
-      const membership = await transaction.workspaceMember.create({
-        data: {
-          workspaceId: workspace.id,
-          userId: user.id,
-          role: 'OWNER',
-        },
-      });
-      await transaction.consultantProfile.create({
-        data: {
-          workspaceId: workspace.id,
-          membershipId: membership.id,
-          displayName: input.displayName,
-          brandName: input.brandName,
-          contactEmail: input.contactEmail,
-          specialties: input.specialties,
-          experience: input.experience,
-          cvText: input.cvText,
-        },
-      });
-    });
-
-    response.status(201).json(await viewerFor(user));
+    await ensureWorkspace(user);
+    response.json(await viewerFor(user));
   } catch (error) {
     next(error);
   }
@@ -154,8 +123,10 @@ accountRouter.patch(
           workspaceId: workspace.id,
           membershipId: workspace.membershipId,
           ...input,
+          specialties: [],
         },
-        update: input,
+        // El CV de versiones anteriores se borra al guardar el perfil nuevo.
+        update: { ...input, cvText: null },
       });
       response.json(serializeProfile(profile));
     } catch (error) {

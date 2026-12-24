@@ -15,6 +15,7 @@ import { integrationRateLimit } from './middleware/integration-access.js';
 import { accountRouter } from './routes/account.js';
 import { activityRouter } from './routes/activity.js';
 import { auditsRouter } from './routes/audits.js';
+import { businessesRouter, citiesRouter } from './routes/businesses.js';
 import { healthRouter } from './routes/health.js';
 import { leadsRouter } from './routes/leads.js';
 import { proposalsRouter } from './routes/proposals.js';
@@ -28,6 +29,9 @@ app.use(
       directives: {
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+        // Mapa: teselas y tipografías de OpenFreeMap; MapLibre dibuja en un worker.
+        connectSrc: ["'self'", 'https://tiles.openfreemap.org'],
+        workerSrc: ["'self'", 'blob:'],
         imgSrc: ["'self'", 'data:', 'https:'],
         // En local la web compilada se sirve por HTTP.
         ...(env.APP_ORIGIN.startsWith('https:')
@@ -69,7 +73,10 @@ app.use(express.json({ limit: '1mb' }));
 app.use('/api/health', healthRouter);
 app.use('/api/v1', requireSession);
 app.use('/api/v1/account', accountRouter);
+// Autocompletado local, sin proveedores: no consume el límite de integraciones.
+app.use('/api/v1/cities', citiesRouter);
 app.use('/api/v1', requireWorkspace, integrationRateLimit);
+app.use('/api/v1/businesses', businessesRouter);
 app.use('/api/v1/leads', leadsRouter);
 app.use('/api/v1/audits', auditsRouter);
 app.use('/api/v1/proposals', proposalsRouter);

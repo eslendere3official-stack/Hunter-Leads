@@ -9,12 +9,16 @@ import {
 import type { Proposal as DatabaseProposal } from '@hunter-leads/database';
 import {
   createProposalRequestSchema,
+  businessKindSchema,
+  diagnose,
   markProposalSentRequestSchema,
   proposalSchema,
+  skillSchema,
   updateProposalRequestSchema,
 } from '@hunter-leads/shared';
 import type { Proposal, ProposalContent } from '@hunter-leads/shared';
 import { Router } from 'express';
+import { z } from 'zod';
 import { env } from '../config/env.js';
 import { getWorkspaceContext } from '../middleware/auth-context.js';
 import { AppError } from '../middleware/error-handler.js';
@@ -83,7 +87,7 @@ proposalsRouter.get('/', async (_request, response, next) => {
 
 proposalsRouter.post('/', async (request, response, next) => {
   try {
-    const { leadId } = createProposalRequestSchema.parse(request.body);
+    const { leadId, services, tone } = createProposalRequestSchema.parse(request.body);
     const workspace = getWorkspaceContext(response);
     const [lead, profile, latestAudit] = await Promise.all([
       prisma.lead.findUnique({
@@ -111,15 +115,36 @@ proposalsRouter.post('/', async (request, response, next) => {
       }),
     ]);
 
-    if (!lead || !profile) {
+    if (!lead) {
       throw new AppError(
-        'No existe el lead o el perfil profesional en este espacio.',
+        'El negocio no existe en este espacio.',
         404,
         'PROPOSAL_CONTEXT_NOT_FOUND',
       );
     }
 
     const audit = latestAudit ? serializeAudit(latestAudit) : undefined;
+    const kind = businessKindSchema.catch('shop').parse(lead.kind);
+    const { opportunities } = diagnose(
+      {
+        kind,
+        website: lead.website ?? undefined,
+        phone: lead.phone ?? undefined,
+        socials: lead.socials,
+      },
+      audit,
+    );
+    const chosen = services.map(({ id, price }) => {
+      const opportunity = opportunities.find((item) => item.id === id);
+      if (!opportunity) {
+        throw new AppError(
+          'El diagnóstico cambió. Vuelve a elegir los servicios.',
+          409,
+          'SERVICES_OUTDATED',
+        );
+      }
+      return { title: opportunity.title, why: opportunity.why, price };
+    });
     const usage = await reserveIntegrationUsage(
       workspace.id,
       'proposal_generation',
@@ -129,21 +154,23 @@ proposalsRouter.post('/', async (request, response, next) => {
       generated = await generateProposal({
         lead: {
           name: lead.name,
-          category: lead.category,
-          rating: Number(lead.rating ?? 0),
-          reviewCount: lead.reviewCount,
+          kind,
+          country: lead.country ?? undefined,
           hasWebsite: Boolean(lead.website),
         },
-        ...(audit?.scores && audit.findings
-          ? { audit: { scores: audit.scores, findings: audit.findings } }
+        services: chosen,
+        tone,
+        ...(audit?.scores ? { scores: audit.scores } : {}),
+        ...(profile
+          ? {
+              consultant: {
+                displayName: profile.displayName,
+                skills: z.array(skillSchema).catch([]).parse(profile.skills),
+                sectors: z.array(businessKindSchema).catch([]).parse(profile.sectors),
+                experience: profile.experience,
+              },
+            }
           : {}),
-        consultant: {
-          displayName: profile.displayName,
-          brandName: profile.brandName,
-          specialties: profile.specialties,
-          experience: profile.experience,
-          ...(profile.cvText ? { cvText: profile.cvText } : {}),
-        },
       });
     } catch (error) {
       await markIntegrationUsage(workspace.id, usage?.id, 'failed');

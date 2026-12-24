@@ -151,8 +151,12 @@ model ConsultantProfile {
   workspaceId  String
   membershipId String
   displayName  String
-  brandName    String
-  contactEmail String
+  brandName    String          @default("")
+  contactEmail String          @default("")
+  // Habilidades y tipos de negocio confirmados por la persona.
+  skills       String[]        @default([])
+  sectors      String[]        @default([])
+  // Campos del perfil anterior; ya no se leen ni se escriben.
   specialties  String[]
   experience   String          @db.Text
   cvText       String?         @db.Text
@@ -176,6 +180,12 @@ model Lead {
   address          String
   phone            String?
   website          String?
+  email            String?
+  socials          String[]        @default([])
+  kind             String?
+  latitude         Float?
+  longitude        Float?
+  country          String?
   rating           Decimal         @default(0) @db.Decimal(2, 1)
   reviewCount      Int             @default(0)
   sourceData       Json?

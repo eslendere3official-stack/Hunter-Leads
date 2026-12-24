@@ -5,17 +5,15 @@ import {
   listActivityResponseSchema,
   listProposalsResponseSchema,
   proposalSchema,
-  searchLeadsResponseSchema,
 } from '@hunter-leads/shared';
 import express from 'express';
 
-// Modo real con los proveedores simulados: se prueba nuestro código, no los de Google.
+// Modo real con los proveedores simulados: se prueba nuestro código, no los suyos.
 process.env.INTEGRATIONS_MODE = 'live';
-process.env.GOOGLE_MAPS_API_KEY = 'test-key';
 process.env.GEMINI_API_KEY = 'test-key';
 process.env.PAGESPEED_API_KEY = '';
 
-const { AuditSource, AuditStatus, prisma } = await import('@hunter-leads/database');
+const { AuditSource, AuditStatus, LeadCategory, prisma } = await import('@hunter-leads/database');
 const { errorHandler } = await import('../middleware/error-handler.js');
 const { proposalsRouter } = await import('./proposals.js');
 const { leadsRouter } = await import('./leads.js');
@@ -35,7 +33,8 @@ const generated = {
   subject: 'Mejorar vuestra web',
   executiveSummary: 'Resumen',
   deliverables: ['Optimizar imágenes'],
-  estimatedPrice: { currency: 'EUR', from: 500, to: 900 },
+  // El modelo no decide el precio: este valor debe ignorarse.
+  estimatedPrice: { currency: 'EUR', from: 1, to: 2 },
   email: 'Hola',
   whatsapp: 'Hola',
 };
@@ -63,22 +62,6 @@ async function cleanUp() {
 before(async () => {
   globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
-    if (url.startsWith('https://places.googleapis.com/')) {
-      return Response.json({
-        places: [
-          {
-            id: 'place-1',
-            displayName: { text: 'Taller Uno' },
-            formattedAddress: 'Calle 1',
-            rating: 4.7,
-            userRatingCount: 80,
-            nationalPhoneNumber: '910 00 00 00',
-            internationalPhoneNumber: '+34 910 00 00 00',
-            websiteUri: 'https://example.com/',
-          },
-        ],
-      });
-    }
     if (url.startsWith('https://generativelanguage.googleapis.com/')) {
       geminiPrompt = String(init?.body);
       return Response.json({
@@ -102,10 +85,11 @@ before(async () => {
         workspaceId: id,
         membershipId: `member-${id}`,
         displayName: 'Consultor',
-        brandName: 'Marca',
-        contactEmail: `${id}@example.com`,
-        specialties: ['SEO local'],
-        experience: 'Experiencia suficiente para probar.',
+        skills: ['speed'],
+        sectors: ['car'],
+        experience: 'EXPERIENCIA_CONFIRMADA',
+        specialties: [],
+        cvText: 'CV_ANTIGUO',
       },
     });
   }
@@ -144,16 +128,28 @@ after(async () => {
   await prisma.$disconnect();
 });
 
-test('from a real search to a sent proposal', async () => {
-  const search = await api('/leads/search', workspaceA, 'POST', {
-    query: 'Talleres',
-    location: 'Madrid',
+test('from a diagnosed business to a sent proposal', async () => {
+  const lead = await prisma.lead.create({
+    data: {
+      workspaceId: workspaceA,
+      externalProvider: 'overture',
+      externalId: 'place-1',
+      name: 'Taller Uno',
+      category: LeadCategory.ACTIVE_PRESENCE,
+      address: 'Calle 1',
+      website: 'https://example.com/',
+      kind: 'car',
+      country: 'CO',
+    },
   });
-  assert.equal(search.status, 200);
-  const found = searchLeadsResponseSchema.parse(search.payload);
-  assert.equal(found.provider, 'google_places');
-  const lead = found.leads[0]!;
-  assert.equal(lead.phone, '+34 910 00 00 00');
+  const request = {
+    leadId: lead.id,
+    services: [
+      { id: 'speed', price: 300 },
+      { id: 'feature', price: 150 },
+    ],
+    tone: 'formal',
+  };
 
   // Sin clave de PageSpeed no se inventa una auditoría.
   const audit = await api('/audits', workspaceA, 'POST', { leadId: lead.id });
@@ -172,29 +168,39 @@ test('from a real search to a sent proposal', async () => {
     assumptions: { monthlyVisits: 1, averageTicket: 1, currentConversionRate: 0 },
     completedAt: new Date(),
   };
-  const finding = (title: string) => [
-    { id: 'f', severity: 'critical', title, description: 'Detalle' },
-  ];
+  const findings = [{ id: 'f', severity: 'critical', title: 'Lenta', description: 'Detalle' }];
   const measured = await prisma.audit.create({
-    data: { ...auditData, source: AuditSource.PAGESPEED, findings: finding('HALLAZGO_REAL') },
+    data: { ...auditData, source: AuditSource.PAGESPEED, findings },
   });
   await prisma.audit.create({
-    data: { ...auditData, source: AuditSource.DEMO, findings: finding('HALLAZGO_DEMO') },
+    data: { ...auditData, source: AuditSource.DEMO, performanceScore: 99, findings },
   });
 
+  // Solo se ofrecen servicios que salen del diagnóstico.
+  const outdated = await api('/proposals', workspaceA, 'POST', {
+    ...request,
+    services: [{ id: 'website', price: 100 }],
+  });
+  assert.equal(outdated.status, 409);
+  assert.equal(outdated.payload.error?.code, 'SERVICES_OUTDATED');
+
   geminiReply = { subject: 'incompleta' };
-  const invalid = await api('/proposals', workspaceA, 'POST', { leadId: lead.id });
+  const invalid = await api('/proposals', workspaceA, 'POST', request);
   assert.equal(invalid.status, 502);
   assert.equal(await prisma.proposal.count({ where: { workspaceId: workspaceA } }), 0);
 
   geminiReply = generated;
-  const created = await api('/proposals', workspaceA, 'POST', { leadId: lead.id });
+  const created = await api('/proposals', workspaceA, 'POST', request);
   assert.equal(created.status, 201);
   const proposal = proposalSchema.parse(created.payload);
   assert.equal(proposal.source, 'gemini');
   assert.equal(proposal.auditId, measured.id);
-  assert.match(geminiPrompt, /HALLAZGO_REAL/);
-  assert.doesNotMatch(geminiPrompt, /HALLAZGO_DEMO/);
+  assert.deepEqual(proposal.estimatedPrice, { currency: 'USD', from: 450, to: 450 });
+  // La medición real respalda la propuesta; la simulada y el CV no salen de aquí.
+  assert.match(geminiPrompt, /31 de 100/);
+  assert.match(geminiPrompt, /EXPERIENCIA_CONFIRMADA/);
+  assert.match(geminiPrompt, /450 USD/);
+  assert.doesNotMatch(geminiPrompt, /99|CV_ANTIGUO|@example\.com/);
 
   const edited = await api(`/proposals/${proposal.id}`, workspaceA, 'PATCH', {
     ...generated,
@@ -204,7 +210,7 @@ test('from a real search to a sent proposal', async () => {
 
   // Otro espacio no puede generar, leer, editar ni enviar.
   assert.equal(
-    (await api('/proposals', workspaceB, 'POST', { leadId: lead.id })).status,
+    (await api('/proposals', workspaceB, 'POST', request)).status,
     404,
   );
   assert.equal(
@@ -232,7 +238,7 @@ test('from a real search to a sent proposal', async () => {
   const types = listActivityResponseSchema
     .parse(history.payload)
     .activity.map((item) => item.type);
-  for (const type of ['search', 'audit_completed', 'proposal_created', 'whatsapp']) {
+  for (const type of ['audit_completed', 'proposal_created', 'whatsapp']) {
     assert.ok(types.includes(type as (typeof types)[number]), `falta ${type}`);
   }
 });
