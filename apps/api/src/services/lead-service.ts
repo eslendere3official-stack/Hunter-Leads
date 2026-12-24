@@ -1,11 +1,22 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  InteractionType,
+  LeadCategory as DatabaseLeadCategory,
+  LeadStatus as DatabaseLeadStatus,
+  prisma,
+  type Lead as DatabaseLead,
+} from '@hunter-leads/database';
 import type {
   Lead,
+  LeadCategory,
+  LeadStatus,
   SearchLeadsRequest,
   SearchLeadsResponse,
+  UpdateLeadRequest,
 } from '@hunter-leads/shared';
 import { env } from '../config/env.js';
 import { AppError } from '../middleware/error-handler.js';
+import { reserveIntegrationUsage } from './integration-quota.js';
 
 interface GooglePlace {
   id?: string;
@@ -30,10 +41,51 @@ const demoBusinesses = [
   ['Smile Lab', 4.7, 153, true],
 ] as const;
 
+const categoryToDatabase: Record<LeadCategory, DatabaseLeadCategory> = {
+  active_presence: DatabaseLeadCategory.ACTIVE_PRESENCE,
+  golden_opportunity: DatabaseLeadCategory.GOLDEN_OPPORTUNITY,
+  to_contact: DatabaseLeadCategory.TO_CONTACT,
+};
+
+const categoryFromDatabase: Record<DatabaseLeadCategory, LeadCategory> = {
+  ACTIVE_PRESENCE: 'active_presence',
+  GOLDEN_OPPORTUNITY: 'golden_opportunity',
+  TO_CONTACT: 'to_contact',
+};
+
+const statusToDatabase: Record<LeadStatus, DatabaseLeadStatus> = {
+  new: DatabaseLeadStatus.NEW,
+  selected: DatabaseLeadStatus.SELECTED,
+  audited: DatabaseLeadStatus.AUDITED,
+  proposal_ready: DatabaseLeadStatus.PROPOSAL_READY,
+  contacted: DatabaseLeadStatus.CONTACTED,
+  replied: DatabaseLeadStatus.REPLIED,
+  won: DatabaseLeadStatus.WON,
+  dismissed: DatabaseLeadStatus.DISMISSED,
+};
+
+const statusFromDatabase: Record<DatabaseLeadStatus, LeadStatus> = {
+  NEW: 'new',
+  SELECTED: 'selected',
+  AUDITED: 'audited',
+  PROPOSAL_READY: 'proposal_ready',
+  CONTACTED: 'contacted',
+  REPLIED: 'replied',
+  WON: 'won',
+  DISMISSED: 'dismissed',
+};
+
+function stableDemoId(input: SearchLeadsRequest, index: number) {
+  return createHash('sha256')
+    .update(`${input.query}|${input.location}|${index}`.toLowerCase())
+    .digest('hex')
+    .slice(0, 24);
+}
+
 function demoSearch(input: SearchLeadsRequest): SearchLeadsResponse {
   const leads: Lead[] = demoBusinesses.map(
     ([fallbackName, rating, reviewCount, hasWebsite], index) => ({
-      id: `demo-${randomUUID()}`,
+      id: stableDemoId(input, index),
       name: index === 0 ? `${input.query} Horizonte` : fallbackName,
       category: hasWebsite
         ? index % 2 === 0
@@ -72,13 +124,26 @@ function normalizePlace(place: GooglePlace, index: number): Lead {
   };
 }
 
-export async function searchLeads(
+function serializeLead(lead: DatabaseLead): Lead {
+  return {
+    id: lead.id,
+    name: lead.name,
+    category: categoryFromDatabase[lead.category],
+    address: lead.address,
+    rating: Number(lead.rating),
+    reviewCount: lead.reviewCount,
+    ...(lead.phone ? { phone: lead.phone } : {}),
+    ...(lead.website ? { website: lead.website } : {}),
+    status: statusFromDatabase[lead.status],
+    createdAt: lead.createdAt.toISOString(),
+    updatedAt: lead.updatedAt.toISOString(),
+  };
+}
+
+async function discoverLeads(
   input: SearchLeadsRequest,
 ): Promise<SearchLeadsResponse> {
-  if (
-    env.INTEGRATIONS_MODE !== 'live' ||
-    !env.GOOGLE_MAPS_API_KEY
-  ) {
+  if (env.INTEGRATIONS_MODE !== 'live' || !env.GOOGLE_MAPS_API_KEY) {
     return demoSearch(input);
   }
 
@@ -117,11 +182,149 @@ export async function searchLeads(
   }
 
   const payload = (await response.json()) as GooglePlacesResponse;
-  const leads = (payload.places ?? []).map(normalizePlace);
-
   return {
-    leads,
+    leads: (payload.places ?? []).map(normalizePlace),
     provider: 'google_places',
     searchedAt: new Date().toISOString(),
   };
+}
+
+export async function searchAndPersistLeads(
+  input: SearchLeadsRequest,
+  workspaceId: string,
+): Promise<SearchLeadsResponse> {
+  await reserveIntegrationUsage(workspaceId, 'lead_search');
+  const discovered = await discoverLeads(input);
+  const persisted = await prisma.$transaction(async (transaction) => {
+    const leads = await Promise.all(
+      discovered.leads.map((lead) =>
+        transaction.lead.upsert({
+          where: {
+            workspaceId_externalProvider_externalId: {
+              workspaceId,
+              externalProvider: discovered.provider,
+              externalId: lead.id,
+            },
+          },
+          create: {
+            workspaceId,
+            externalProvider: discovered.provider,
+            externalId: lead.id,
+            name: lead.name,
+            category: categoryToDatabase[lead.category],
+            status: statusToDatabase[lead.status],
+            address: lead.address,
+            phone: lead.phone,
+            website: lead.website,
+            rating: lead.rating,
+            reviewCount: lead.reviewCount,
+            sourceData: {
+              query: input.query,
+              location: input.location,
+              provider: discovered.provider,
+            },
+          },
+          update: {
+            name: lead.name,
+            category: categoryToDatabase[lead.category],
+            address: lead.address,
+            phone: lead.phone,
+            website: lead.website,
+            rating: lead.rating,
+            reviewCount: lead.reviewCount,
+          },
+        }),
+      ),
+    );
+
+    return leads;
+  });
+
+  return { ...discovered, leads: persisted.map(serializeLead) };
+}
+
+export async function listLeads(workspaceId: string) {
+  const leads = await prisma.lead.findMany({
+    where: { workspaceId },
+    orderBy: { updatedAt: 'desc' },
+  });
+  return leads.map(serializeLead);
+}
+
+export async function updateLead(
+  workspaceId: string,
+  membershipId: string,
+  leadId: string,
+  input: UpdateLeadRequest,
+) {
+  const current = await prisma.lead.findUnique({
+    where: { id_workspaceId: { id: leadId, workspaceId } },
+  });
+  if (!current) {
+    throw new AppError('El lead no existe.', 404, 'LEAD_NOT_FOUND');
+  }
+
+  const updated = await prisma.$transaction(async (transaction) => {
+    const lead = input.status
+      ? await transaction.lead.update({
+          where: { id_workspaceId: { id: leadId, workspaceId } },
+          data: { status: statusToDatabase[input.status] },
+        })
+      : current;
+
+    if (input.status && current.status !== statusToDatabase[input.status]) {
+      await transaction.interaction.create({
+        data: {
+          workspaceId,
+          leadId,
+          membershipId,
+          type: InteractionType.STATUS_CHANGE,
+          metadata: {
+            from: statusFromDatabase[current.status],
+            to: input.status,
+          },
+        },
+      });
+    }
+    if (input.note) {
+      await transaction.interaction.create({
+        data: {
+          workspaceId,
+          leadId,
+          membershipId,
+          type: InteractionType.NOTE,
+          body: input.note,
+        },
+      });
+    }
+    return lead;
+  });
+
+  return serializeLead(updated);
+}
+
+export async function listLeadInteractions(workspaceId: string, leadId: string) {
+  const exists = await prisma.lead.findUnique({
+    where: { id_workspaceId: { id: leadId, workspaceId } },
+    select: { id: true },
+  });
+  if (!exists) {
+    throw new AppError('El lead no existe.', 404, 'LEAD_NOT_FOUND');
+  }
+
+  const interactions = await prisma.interaction.findMany({
+    where: { workspaceId, leadId },
+    orderBy: { createdAt: 'desc' },
+  });
+  return interactions.map((interaction) => ({
+    id: interaction.id,
+    type: interaction.type.toLowerCase() as
+      | 'note'
+      | 'email'
+      | 'whatsapp'
+      | 'call'
+      | 'status_change',
+    body: interaction.body,
+    createdAt: interaction.createdAt.toISOString(),
+  }));
 }

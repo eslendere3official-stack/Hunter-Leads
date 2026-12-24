@@ -1,3 +1,4 @@
+export * from './account.js';
 export * from './audit.js';
 export * from './lead.js';
 export * from './proposal.js';

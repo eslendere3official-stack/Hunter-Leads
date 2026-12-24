@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -26,16 +26,30 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type {
-  AuditResult,
+  Audit,
+  AuditAssumptions,
+  ConsultantProfile,
   Lead,
   LeadCategory,
+  LeadInteraction,
+  UpdateLeadRequest,
+  Viewer,
 } from '@hunter-leads/shared';
 import { AuditPanel } from './components/AuditPanel';
 import { LeadTable } from './components/LeadTable';
 import { Sidebar } from './components/Sidebar';
 import type { PageKey } from './components/Sidebar';
-import { createDemoAudit, demoLeads, demoProposal } from './data/demo';
-import { runAudit, searchLeads } from './lib/api';
+import { demoProposal } from './data/demo';
+import {
+  getLeadInteractions,
+  listAudits,
+  listLeads,
+  runAudit,
+  saveProfile,
+  searchLeads,
+  updateAuditOpportunity,
+  updateLead,
+} from './lib/api';
 
 const pageMeta: Record<PageKey, { eyebrow: string; title: string }> = {
   overview: { eyebrow: 'Espacio de trabajo', title: 'Resumen' },
@@ -56,13 +70,19 @@ const filterOptions: Array<{
   { value: 'to_contact', label: 'Por contactar' },
 ];
 
-function initialAudits() {
-  const entries: Array<[string, AuditResult]> = [];
-  for (const lead of demoLeads.slice(0, 3)) {
-    const audit = createDemoAudit(lead);
-    if (audit && lead.id !== 'demo-sonrisa') entries.push([lead.id, audit]);
-  }
-  return Object.fromEntries(entries) as Record<string, AuditResult>;
+interface AppProps {
+  viewer: Viewer;
+  onViewerChange: (viewer: Viewer) => void;
+  onSignOut: () => Promise<void>;
+}
+
+function initials(name: string) {
+  return name
+    .split(' ')
+    .slice(0, 2)
+    .map((word) => word[0])
+    .join('')
+    .toUpperCase();
 }
 
 function StatCard({
@@ -90,15 +110,22 @@ function StatCard({
   );
 }
 
-export function App() {
+export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   const [activePage, setActivePage] = useState<PageKey>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [leads, setLeads] = useState<Lead[]>(demoLeads);
+  const [leads, setLeads] = useState<Lead[]>([]);
   const [activeFilter, setActiveFilter] = useState<'all' | LeadCategory>('all');
   const [selectedLeadId, setSelectedLeadId] = useState<string>();
+  const selectedLeadRef = useRef<string | undefined>(undefined);
+  const interactionRequest = useRef(0);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [audits, setAudits] = useState<Record<string, AuditResult>>(initialAudits);
+  const [audits, setAudits] = useState<Audit[]>([]);
+  const [interactions, setInteractions] = useState<LeadInteraction[]>([]);
+  const [leadSaving, setLeadSaving] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [estimateSaving, setEstimateSaving] = useState(false);
+  const [notice, setNotice] = useState<string>();
   const [auditLoading, setAuditLoading] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchProvider, setSearchProvider] = useState<'demo' | 'google_places'>(
@@ -106,6 +133,75 @@ export function App() {
   );
   const [query, setQuery] = useState('Clínicas dentales');
   const [location, setLocation] = useState('Madrid');
+  const hasPendingAudits = audits.some(
+    (audit) => audit.status === 'queued' || audit.status === 'running',
+  );
+
+  useEffect(() => {
+    void Promise.allSettled([listLeads(), listAudits()]).then(
+      ([leadsResult, auditsResult]) => {
+        if (leadsResult.status === 'fulfilled') setLeads(leadsResult.value);
+        else setNotice('No pudimos cargar los leads guardados.');
+        if (auditsResult.status === 'fulfilled') setAudits(auditsResult.value);
+        else setNotice('No pudimos cargar las auditorías guardadas.');
+      },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!hasPendingAudits) return;
+
+    let cancelled = false;
+    let timer: number | undefined;
+    let failures = 0;
+    const completedIds = new Set(
+      audits
+        .filter((audit) => audit.status === 'completed')
+        .map((audit) => audit.id),
+    );
+
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+    const poll = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'hidden') {
+        schedule(10_000);
+        return;
+      }
+      try {
+        const latest = await listAudits();
+        if (cancelled) return;
+        setAudits(latest);
+        const newlyCompleted = latest.filter(
+          (audit) =>
+            audit.status === 'completed' && !completedIds.has(audit.id),
+        );
+        for (const audit of newlyCompleted) completedIds.add(audit.id);
+        if (newlyCompleted.length > 0) setLeads(await listLeads());
+        failures = 0;
+        if (
+          latest.some(
+            (audit) => audit.status === 'queued' || audit.status === 'running',
+          )
+        ) {
+          schedule(3_000);
+        }
+      } catch {
+        failures += 1;
+        if (failures === 3) {
+          setNotice('La actualización de auditorías está tardando más de lo esperado.');
+        }
+        schedule(Math.min(30_000, 3_000 * 2 ** failures));
+      }
+    };
+
+    schedule(1_000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [hasPendingAudits]);
 
   const filteredLeads = useMemo(
     () =>
@@ -116,7 +212,14 @@ export function App() {
   );
 
   const selectedLead = leads.find((lead) => lead.id === selectedLeadId);
-  const selectedAudit = selectedLead ? audits[selectedLead.id] : undefined;
+  const selectedAudit = selectedLead
+    ? audits.find((audit) => audit.leadId === selectedLead.id)
+    : undefined;
+  const completedAudits = audits.filter((audit) => audit.status === 'completed');
+  const latestAudits = audits.filter(
+    (audit, index) =>
+      audits.findIndex((candidate) => candidate.leadId === audit.leadId) === index,
+  );
   const goldenOpportunities = leads.filter(
     (lead) => lead.category === 'golden_opportunity',
   ).length;
@@ -128,13 +231,28 @@ export function App() {
     event.preventDefault();
     setSearchLoading(true);
     setSelectedLeadId(undefined);
+    selectedLeadRef.current = undefined;
+    interactionRequest.current += 1;
     setPanelOpen(false);
 
     try {
       const result = await searchLeads({ query, location });
-      setLeads(result.leads);
+      setLeads((current) => [
+        ...result.leads,
+        ...current.filter(
+          (existing) => !result.leads.some((lead) => lead.id === existing.id),
+        ),
+      ]);
       setSearchProvider(result.provider);
       setActiveFilter('all');
+      setNotice(`${result.leads.length} leads guardados en tu espacio.`);
+      try {
+        setLeads(await listLeads());
+      } catch {
+        setNotice('Leads guardados; no pudimos refrescar la lista completa.');
+      }
+    } catch {
+      setNotice('La búsqueda no pudo completarse. Inténtalo de nuevo.');
     } finally {
       setSearchLoading(false);
     }
@@ -142,22 +260,113 @@ export function App() {
 
   const handleSelectLead = (lead: Lead) => {
     setSelectedLeadId(lead.id);
+    selectedLeadRef.current = lead.id;
     setPanelOpen(true);
+    setInteractions([]);
+    const requestId = ++interactionRequest.current;
+    void getLeadInteractions(lead.id)
+      .then((history) => {
+        if (interactionRequest.current === requestId) setInteractions(history);
+      })
+      .catch(() => {
+        if (interactionRequest.current === requestId) {
+          setNotice('No pudimos cargar el historial del lead.');
+        }
+      });
   };
 
-  const handleRunAudit = async (lead: Lead) => {
+  const storeAudit = (audit: Audit) => {
+    setAudits((current) =>
+      [audit, ...current.filter((item) => item.id !== audit.id)].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      ),
+    );
+  };
+
+  const handleRunAudit = async (
+    lead: Lead,
+    assumptions: AuditAssumptions,
+  ) => {
     if (!lead.website) return;
     setAuditLoading(true);
     try {
-      const result = await runAudit(
-        { leadId: lead.id, website: lead.website },
-        lead,
+      const audit = await runAudit({ leadId: lead.id, assumptions });
+      storeAudit(audit);
+      setNotice(
+        audit.status === 'failed'
+          ? 'La auditoría anterior falló; programamos un nuevo intento.'
+          : 'Auditoría programada. Puedes seguir trabajando mientras termina.',
       );
-      if (result) {
-        setAudits((current) => ({ ...current, [lead.id]: result }));
-      }
+    } catch {
+      setNotice('No pudimos programar la auditoría. Inténtalo de nuevo.');
     } finally {
       setAuditLoading(false);
+    }
+  };
+
+  const handleUpdateOpportunity = async (
+    audit: Audit,
+    assumptions: AuditAssumptions,
+  ) => {
+    setEstimateSaving(true);
+    try {
+      storeAudit(await updateAuditOpportunity(audit.id, assumptions));
+      setNotice('Estimación actualizada con tus supuestos.');
+    } catch {
+      setNotice('No pudimos actualizar la estimación. Revisa los valores.');
+    } finally {
+      setEstimateSaving(false);
+    }
+  };
+
+  const handleSaveLead = async (lead: Lead, input: UpdateLeadRequest) => {
+    setLeadSaving(true);
+    try {
+      const saved = await updateLead(lead.id, input);
+      setLeads((current) =>
+        current.map((item) => (item.id === saved.id ? saved : item)),
+      );
+      setNotice('Lead actualizado correctamente.');
+    } catch (error) {
+      setNotice('No pudimos guardar los cambios del lead.');
+      throw error;
+    } finally {
+      setLeadSaving(false);
+    }
+
+    if (selectedLeadRef.current !== lead.id) return;
+    const requestId = ++interactionRequest.current;
+    try {
+      const history = await getLeadInteractions(lead.id);
+      if (interactionRequest.current === requestId) setInteractions(history);
+    } catch {
+      setNotice('Cambios guardados; no pudimos refrescar el historial.');
+    }
+  };
+
+  const handleSaveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setProfileSaving(true);
+    const data = new FormData(event.currentTarget);
+    const input: ConsultantProfile = {
+      displayName: String(data.get('displayName') ?? ''),
+      brandName: String(data.get('brandName') ?? ''),
+      contactEmail: String(data.get('contactEmail') ?? ''),
+      specialties: String(data.get('specialties') ?? '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+      experience: String(data.get('experience') ?? ''),
+      cvText: String(data.get('cvText') ?? '') || undefined,
+    };
+    try {
+      const profile = await saveProfile(input);
+      onViewerChange({ ...viewer, profile });
+      setNotice('Perfil profesional actualizado.');
+    } catch {
+      setNotice('No pudimos guardar el perfil. Revisa los campos.');
+    } finally {
+      setProfileSaving(false);
     }
   };
 
@@ -166,7 +375,7 @@ export function App() {
       <section className="welcome-banner">
         <div>
           <span className="eyebrow">Martes, 14 de julio</span>
-          <h1>Buenas tardes, Alex.</h1>
+          <h1>Buenas tardes, {viewer.user.name.split(' ')[0]}.</h1>
           <p>
             Hay <strong>{goldenOpportunities} oportunidades prioritarias</strong>{' '}
             esperando tu próximo movimiento.
@@ -184,32 +393,32 @@ export function App() {
 
       <section className="stats-grid" aria-label="Métricas principales">
         <StatCard
-          detail="+12 esta semana"
+          detail="Guardados en tu espacio"
           icon={Users}
           label="Leads encontrados"
           tone="blue"
-          value={String(leads.length + 36)}
+          value={String(leads.length)}
         />
         <StatCard
           detail={`${goldenOpportunities} de alta reputación`}
           icon={Target}
           label="Oportunidades"
           tone="gold"
-          value={String(goldenOpportunities + 7)}
+          value={String(goldenOpportunities)}
         />
         <StatCard
-          detail="3 requieren atención"
+          detail="Guardadas en tu espacio"
           icon={Zap}
           label="Auditorías listas"
           tone="violet"
-          value={String(Object.keys(audits).length + 6)}
+          value={String(completedAudits.length)}
         />
         <StatCard
-          detail="18% de respuesta"
+          detail="Estado persistente"
           icon={TrendingUp}
           label="Contactados"
           tone="green"
-          value={String(contactedLeads + 11)}
+          value={String(contactedLeads)}
         />
       </section>
 
@@ -423,10 +632,15 @@ export function App() {
       {panelOpen ? (
         <AuditPanel
           audit={selectedAudit}
+          interactions={interactions}
           lead={selectedLead}
           loading={auditLoading}
           onClose={() => setPanelOpen(false)}
           onRunAudit={handleRunAudit}
+          onSaveLead={handleSaveLead}
+          onUpdateOpportunity={handleUpdateOpportunity}
+          savingEstimate={estimateSaving}
+          savingLead={leadSaving}
         />
       ) : null}
     </div>
@@ -437,10 +651,10 @@ export function App() {
       <section className="page-intro">
         <div>
           <span className="eyebrow">Inteligencia técnica</span>
-          <h1>Convierte fallos técnicos en oportunidades.</h1>
+          <h1>Convierte señales técnicas en oportunidades.</h1>
           <p>
-            Prioriza qué negocios necesitan ayuda y transforma cada hallazgo en
-            un argumento comercial comprensible.
+            Conserva cada medición, compara móvil y escritorio y revisa los
+            supuestos antes de utilizarlos en una conversación comercial.
           </p>
         </div>
         <button className="primary-button" onClick={() => setActivePage('prospecting')} type="button">
@@ -448,31 +662,57 @@ export function App() {
         </button>
       </section>
       <section className="audit-overview-grid">
-        {leads.filter((lead) => lead.website).map((lead) => {
-          const audit = audits[lead.id] ?? createDemoAudit(lead);
-          const average = audit
+        {latestAudits.length === 0 ? (
+          <div className="content-card empty-state">
+            <Zap size={26} />
+            <strong>Aún no hay auditorías guardadas</strong>
+            <span>Selecciona un lead con web e inicia su diagnóstico.</span>
+          </div>
+        ) : null}
+        {latestAudits.map((audit) => {
+          const lead = leads.find((item) => item.id === audit.leadId);
+          if (!lead) return null;
+          const scores = audit.scores;
+          const average = scores
             ? Math.round(
-                Object.values(audit.scores).reduce((sum, score) => sum + score, 0) /
-                  4,
+                Object.values(scores).reduce((sum, score) => sum + score, 0) / 4,
               )
-            : 0;
+            : null;
+          const statusLabel =
+            audit.status === 'completed'
+              ? average !== null && average < 60
+                ? 'Atención alta'
+                : 'Mejorable'
+              : audit.status === 'failed'
+                ? 'Fallida'
+                : audit.status === 'running'
+                  ? 'Analizando'
+                  : 'En cola';
           return (
-            <article className="audit-list-card" key={lead.id}>
+            <article className="audit-list-card" key={audit.id}>
               <div className="audit-list-card__top">
                 <div className="business-avatar">
                   {lead.name.split(' ').slice(0, 2).map((word) => word[0]).join('')}
                 </div>
-                <span className={average < 60 ? 'health health--poor' : 'health health--fair'}>
-                  {average < 60 ? 'Atención alta' : 'Mejorable'}
+                <span className={audit.status === 'failed' || (average !== null && average < 60) ? 'health health--poor' : 'health health--fair'}>
+                  {statusLabel}
                 </span>
               </div>
               <h2>{lead.name}</h2>
-              <span className="domain"><Globe2 size={13} />{new URL(lead.website!).hostname}</span>
-              <div className="audit-list-card__scores">
-                <span>Rendimiento <strong>{audit?.scores.performance}</strong></span>
-                <span>SEO <strong>{audit?.scores.seo}</strong></span>
-                <span>Conversión <strong>{audit?.scores.conversion}</strong></span>
-              </div>
+              <span className="domain"><Globe2 size={13} />{new URL(audit.website).hostname}</span>
+              {scores ? (
+                <div className="audit-list-card__scores">
+                  <span>Rendimiento <strong>{scores.performance}</strong></span>
+                  <span>SEO <strong>{scores.seo}</strong></span>
+                  <span>Señales CTA <strong>{scores.conversion}</strong></span>
+                </div>
+              ) : (
+                <div className="audit-list-card__scores">
+                  <span>Estado <strong>{statusLabel}</strong></span>
+                  <span>Intentos <strong>{audit.attemptCount}</strong></span>
+                  <span>Creada <strong>{new Date(audit.createdAt).toLocaleDateString('es-ES')}</strong></span>
+                </div>
+              )}
               <button
                 className="secondary-button"
                 onClick={() => {
@@ -595,25 +835,28 @@ export function App() {
         <div>
           <span className="eyebrow">Tu contexto profesional</span>
           <h1>Perfil del consultor</h1>
-          <p>Esta información ayuda a generar propuestas alineadas con tu experiencia real.</p>
+          <p>Esta información se guarda en tu espacio y limita el contexto de las propuestas.</p>
         </div>
-        <button className="primary-button" type="button"><Check size={16} /> Guardar cambios</button>
+        <button className="primary-button" disabled={profileSaving} form="profile-form" type="submit">
+          <Check size={16} /> {profileSaving ? 'Guardando…' : 'Guardar cambios'}
+        </button>
       </section>
       <section className="profile-grid">
         <aside className="content-card profile-card">
-          <div className="profile-avatar">AM</div>
-          <h2>Alex Moreno</h2>
-          <p>Consultor digital</p>
-          <span><CircleCheck size={14} /> Perfil completo al 85%</span>
+          <div className="profile-avatar">{initials(viewer.profile!.displayName)}</div>
+          <h2>{viewer.profile!.displayName}</h2>
+          <p>{viewer.profile!.brandName}</p>
+          <span><CircleCheck size={14} /> Perfil guardado</span>
         </aside>
-        <form className="content-card profile-form">
+        <form className="content-card profile-form" id="profile-form" onSubmit={handleSaveProfile}>
           <div className="form-section-heading"><div><span className="eyebrow">Identidad</span><h2>Información profesional</h2></div></div>
           <div className="form-grid">
-            <label><span>Nombre visible</span><input defaultValue="Alex Moreno" /></label>
-            <label><span>Marca profesional</span><input defaultValue="AM Digital Studio" /></label>
-            <label className="form-field--wide"><span>Correo de contacto</span><input defaultValue="alex@ejemplo.com" type="email" /></label>
-            <label className="form-field--wide"><span>Especialidades</span><div className="tag-input"><span>React <button type="button">×</button></span><span>SEO Local <button type="button">×</button></span><span>Conversión <button type="button">×</button></span><input placeholder="Añadir especialidad" /></div></label>
-            <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea defaultValue="Ayudo a negocios locales a mejorar su presencia digital mediante sitios web rápidos, accesibles y orientados a conversión. Tengo experiencia en React, automatización y SEO local." rows={5} /><small>La IA solo utilizará capacidades que declares aquí.</small></label>
+            <label><span>Nombre visible</span><input defaultValue={viewer.profile!.displayName} name="displayName" required /></label>
+            <label><span>Marca profesional</span><input defaultValue={viewer.profile!.brandName} name="brandName" required /></label>
+            <label className="form-field--wide"><span>Correo de contacto</span><input defaultValue={viewer.profile!.contactEmail} name="contactEmail" required type="email" /></label>
+            <label className="form-field--wide"><span>Especialidades separadas por comas</span><input defaultValue={viewer.profile!.specialties.join(', ')} name="specialties" required /></label>
+            <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea defaultValue={viewer.profile!.experience} minLength={20} name="experience" required rows={5} /><small>La IA solo utilizará capacidades que declares aquí.</small></label>
+            <label className="form-field--wide"><span>CV o experiencia ampliada (opcional)</span><textarea defaultValue={viewer.profile!.cvText ?? ''} name="cvText" rows={5} /></label>
           </div>
         </form>
       </section>
@@ -661,14 +904,21 @@ export function App() {
             <button aria-label="Buscar" className="icon-button" type="button"><Search size={18} /></button>
             <button aria-label="Notificaciones" className="icon-button notification-button" type="button"><Bell size={18} /><span /></button>
             <div className="topbar__divider" />
-            <button className="user-menu" type="button">
-              <span className="user-menu__avatar">AM</span>
-              <span><strong>Alex Moreno</strong><small>Beta privada</small></span>
+            <button className="user-menu" onClick={() => void onSignOut()} title="Cerrar sesión" type="button">
+              <span className="user-menu__avatar">{initials(viewer.user.name)}</span>
+              <span><strong>{viewer.user.name}</strong><small>{viewer.workspace!.name}</small></span>
               <ChevronDown size={14} />
             </button>
           </div>
         </header>
-        <main className="page-content">{renderPage()}</main>
+        <main className="page-content">
+          {notice ? (
+            <button className="app-notice" onClick={() => setNotice(undefined)} type="button">
+              {notice}<span>×</span>
+            </button>
+          ) : null}
+          {renderPage()}
+        </main>
       </div>
     </div>
   );
