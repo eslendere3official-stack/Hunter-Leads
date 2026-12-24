@@ -1,19 +1,18 @@
 import type {
-  Activity,
   Audit,
-  AuditAssumptions,
+  Business,
+  City,
   ConsultantProfile,
   CreateAuditRequest,
+  CreateProposalRequest,
   Lead,
   LeadInteraction,
-  OnboardingRequest,
   Proposal,
   ProposalChannel,
   ProposalContent,
-  SearchLeadsRequest,
-  SearchLeadsResponse,
+  SearchBusinessesRequest,
+  SearchBusinessesResponse,
   UpdateLeadRequest,
-  Usage,
   Viewer,
 } from '@hunter-leads/shared';
 import {
@@ -21,13 +20,12 @@ import {
   consultantProfileSchema,
   leadInteractionsResponseSchema,
   leadSchema,
-  listActivityResponseSchema,
   listAuditsResponseSchema,
+  listCitiesResponseSchema,
   listLeadsResponseSchema,
   listProposalsResponseSchema,
   proposalSchema,
-  searchLeadsResponseSchema,
-  usageSchema,
+  searchBusinessesResponseSchema,
   viewerSchema,
 } from '@hunter-leads/shared';
 import { API_URL } from './api-url';
@@ -93,17 +91,6 @@ export async function getViewer(): Promise<Viewer> {
   return viewerSchema.parse(await request('/api/v1/account/me'));
 }
 
-export async function completeOnboarding(
-  input: OnboardingRequest,
-): Promise<Viewer> {
-  return viewerSchema.parse(
-    await request('/api/v1/account/onboarding', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-  );
-}
-
 export async function saveProfile(
   input: ConsultantProfile,
 ): Promise<ConsultantProfile> {
@@ -119,14 +106,32 @@ export async function listLeads(): Promise<Lead[]> {
   return listLeadsResponseSchema.parse(await request('/api/v1/leads')).leads;
 }
 
-export async function searchLeads(
-  input: SearchLeadsRequest,
-): Promise<SearchLeadsResponse> {
-  return searchLeadsResponseSchema.parse(
-    await request('/api/v1/leads/search', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
+export async function findCities(query: string): Promise<City[]> {
+  return listCitiesResponseSchema.parse(
+    await request(`/api/v1/cities?q=${encodeURIComponent(query)}`),
+  ).cities;
+}
+
+export async function searchBusinesses(
+  input: SearchBusinessesRequest,
+): Promise<SearchBusinessesResponse> {
+  return searchBusinessesResponseSchema.parse(
+    await request(
+      '/api/v1/businesses/search',
+      { method: 'POST', body: JSON.stringify(input) },
+      60_000,
+    ),
+  );
+}
+
+export async function saveBusinessContact(business: Business): Promise<Lead> {
+  const { id, lat, lng } = business;
+  return leadSchema.parse(
+    await request(
+      '/api/v1/businesses/contact',
+      { method: 'POST', body: JSON.stringify({ id, lat, lng }) },
+      60_000,
+    ),
   );
 }
 
@@ -159,12 +164,6 @@ export async function listAudits(leadId?: string): Promise<Audit[]> {
   ).audits;
 }
 
-export async function getAudit(auditId: string): Promise<Audit> {
-  return auditSchema.parse(
-    await request(`/api/v1/audits/${encodeURIComponent(auditId)}`),
-  );
-}
-
 export async function runAudit(input: CreateAuditRequest): Promise<Audit> {
   return auditSchema.parse(
     await request('/api/v1/audits', {
@@ -174,31 +173,18 @@ export async function runAudit(input: CreateAuditRequest): Promise<Audit> {
   );
 }
 
-export async function updateAuditOpportunity(
-  auditId: string,
-  assumptions: AuditAssumptions,
-): Promise<Audit> {
-  return auditSchema.parse(
-    await request(
-      `/api/v1/audits/${encodeURIComponent(auditId)}/opportunity`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ assumptions }),
-      },
-    ),
-  );
-}
-
 export async function listProposals(): Promise<Proposal[]> {
   return listProposalsResponseSchema.parse(await request('/api/v1/proposals'))
     .proposals;
 }
 
-export async function createProposal(leadId: string): Promise<Proposal> {
+export async function createProposal(
+  input: CreateProposalRequest,
+): Promise<Proposal> {
   return proposalSchema.parse(
     await request(
       '/api/v1/proposals',
-      { method: 'POST', body: JSON.stringify({ leadId }) },
+      { method: 'POST', body: JSON.stringify(input) },
       60_000,
     ),
   );
@@ -226,14 +212,4 @@ export async function markProposalSent(
       body: JSON.stringify({ channel }),
     }),
   );
-}
-
-export async function listActivity(days: number): Promise<Activity[]> {
-  return listActivityResponseSchema.parse(
-    await request(`/api/v1/activity?days=${days}`),
-  ).activity;
-}
-
-export async function getUsage(): Promise<Usage> {
-  return usageSchema.parse(await request('/api/v1/usage'));
 }

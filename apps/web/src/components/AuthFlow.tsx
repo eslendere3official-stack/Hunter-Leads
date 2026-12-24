@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, Check, LoaderCircle, ShieldCheck, Sparkles } from 'lucide-react';
-import type { OnboardingRequest, Viewer } from '@hunter-leads/shared';
-import { App } from '../App';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { ArrowRight, Check, LoaderCircle, Sparkles } from 'lucide-react';
+import type { Viewer } from '@hunter-leads/shared';
 import { authClient } from '../lib/auth-client';
-import { completeOnboarding, getAuthConfig, getViewer } from '../lib/api';
+import { getAuthConfig, getViewer } from '../lib/api';
+
+// El mapa pesa: se descarga después de entrar.
+const App = lazy(() => import('../App').then((module) => ({ default: module.App })));
 
 function LoadingScreen({ label }: { label: string }) {
   return (
@@ -95,14 +97,14 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
           <span className="eyebrow">Prospección B2B inteligente</span>
           <h1>Convierte negocios locales en oportunidades reales.</h1>
           <p>
-            Descubre, califica y acompaña cada lead desde una sola plataforma,
-            sin perder el contexto de tu trabajo comercial.
+            Elige un lugar en el mapa, descubre qué le falta a cada negocio y
+            prepara una propuesta a su medida.
           </p>
         </div>
         <ul>
-          <li><Check size={15} /> Datos aislados por espacio de trabajo</li>
-          <li><Check size={15} /> Historial persistente de leads</li>
-          <li><Check size={15} /> Integraciones protegidas en el servidor</li>
+          <li><Check size={15} /> Tus datos solo los ves tú</li>
+          <li><Check size={15} /> Cada negocio sigue donde lo dejaste</li>
+          <li><Check size={15} /> Tú revisas cada mensaje antes de enviarlo</li>
         </ul>
       </section>
 
@@ -113,7 +115,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
           <p>
             {mode === 'login'
               ? 'Continúa donde dejaste tu prospección.'
-              : 'Empieza creando tu espacio profesional.'}
+              : 'Solo necesitas tu nombre, tu correo y una contraseña.'}
           </p>
 
           {googleEnabled ? (
@@ -171,70 +173,6 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => Promise<void> 
   );
 }
 
-function OnboardingScreen({
-  viewer,
-  onComplete,
-}: {
-  viewer: Viewer;
-  onComplete: (viewer: Viewer) => void;
-}) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setLoading(true);
-    setError(undefined);
-    const data = new FormData(event.currentTarget);
-    const input: OnboardingRequest = {
-      workspaceName: String(data.get('workspaceName') ?? ''),
-      displayName: String(data.get('displayName') ?? ''),
-      brandName: String(data.get('brandName') ?? ''),
-      contactEmail: String(data.get('contactEmail') ?? ''),
-      specialties: String(data.get('specialties') ?? '')
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean),
-      experience: String(data.get('experience') ?? ''),
-    };
-
-    try {
-      onComplete(await completeOnboarding(input));
-    } catch {
-      setError('No pudimos crear el espacio de trabajo. Revisa los campos.');
-      setLoading(false);
-    }
-  };
-
-  return (
-    <main className="onboarding-page">
-      <section className="onboarding-card">
-        <div className="onboarding-heading">
-          <div className="brand-mark"><ShieldCheck size={20} /></div>
-          <div>
-            <span className="eyebrow">Configuración inicial</span>
-            <h1>Prepara tu espacio profesional.</h1>
-            <p>Este contexto mantiene tus datos aislados y personaliza las propuestas futuras.</p>
-          </div>
-        </div>
-        <form className="onboarding-form" onSubmit={handleSubmit}>
-          <label><span>Nombre del espacio</span><input defaultValue={`${viewer.user.name} · Leads`} name="workspaceName" required /></label>
-          <label><span>Nombre visible</span><input defaultValue={viewer.user.name} name="displayName" required /></label>
-          <label><span>Marca profesional</span><input name="brandName" placeholder="Ej. AM Digital Studio" required /></label>
-          <label><span>Correo de contacto</span><input defaultValue={viewer.user.email} name="contactEmail" required type="email" /></label>
-          <label className="form-field--wide"><span>Especialidades</span><input name="specialties" placeholder="React, WordPress, SEO Local" required /></label>
-          <label className="form-field--wide"><span>Experiencia y enfoque</span><textarea minLength={20} name="experience" placeholder="Describe los servicios que puedes entregar de forma honesta…" required rows={5} /></label>
-          {error ? <div className="form-error form-field--wide" role="alert">{error}</div> : null}
-          <button className="primary-button form-field--wide" disabled={loading} type="submit">
-            {loading ? <LoaderCircle className="spin" size={16} /> : <ArrowRight size={16} />}
-            {loading ? 'Creando espacio…' : 'Entrar a Hunter Leads'}
-          </button>
-        </form>
-      </section>
-    </main>
-  );
-}
-
 export function AuthFlow() {
   const { data: session, isPending, refetch } = authClient.useSession();
   const [viewer, setViewer] = useState<Viewer>();
@@ -268,19 +206,18 @@ export function AuthFlow() {
       </main>
     ) : <LoadingScreen label="Cargando tu espacio…" />;
   }
-  if (!viewer.workspace || !viewer.profile) {
-    return <OnboardingScreen onComplete={setViewer} viewer={viewer} />;
-  }
 
   return (
-    <App
-      onSignOut={async () => {
-        await authClient.signOut();
-        setViewer(undefined);
-        await refetch();
-      }}
-      onViewerChange={setViewer}
-      viewer={viewer}
-    />
+    <Suspense fallback={<LoadingScreen label="Cargando el mapa…" />}>
+      <App
+        onSignOut={async () => {
+          await authClient.signOut();
+          setViewer(undefined);
+          await refetch();
+        }}
+        onViewerChange={setViewer}
+        viewer={viewer}
+      />
+    </Suspense>
   );
 }

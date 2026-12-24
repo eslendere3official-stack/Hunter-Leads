@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { serviceIdSchema } from './business.js';
 
 export const priceRangeSchema = z
   .object({
-    currency: z.literal('EUR'),
-    from: z.number().positive().max(10_000_000),
-    to: z.number().positive().max(10_000_000),
+    currency: z.enum(['EUR', 'USD']),
+    from: z.number().nonnegative().max(10_000_000),
+    to: z.number().nonnegative().max(10_000_000),
   })
   .refine((price) => price.from <= price.to, {
     message: 'El precio mínimo no puede superar al máximo.',
@@ -35,6 +36,16 @@ export const proposalSchema = proposalContentSchema.extend({
 
 export const createProposalRequestSchema = z.object({
   leadId: z.string().min(1),
+  services: z
+    .array(
+      z.object({
+        id: serviceIdSchema,
+        price: z.number().nonnegative().max(1_000_000),
+      }),
+    )
+    .min(1)
+    .max(10),
+  tone: z.enum(['close', 'formal']),
 });
 
 export const updateProposalRequestSchema = proposalContentSchema;
@@ -50,5 +61,6 @@ export const listProposalsResponseSchema = z.object({
 export type ProposalContent = z.infer<typeof proposalContentSchema>;
 export type ProposalChannel = z.infer<typeof proposalChannelSchema>;
 export type Proposal = z.infer<typeof proposalSchema>;
+export type ProposalTone = CreateProposalRequest['tone'];
 export type CreateProposalRequest = z.infer<typeof createProposalRequestSchema>;
 export type UpdateProposalRequest = z.infer<typeof updateProposalRequestSchema>;

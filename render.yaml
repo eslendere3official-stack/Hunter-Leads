@@ -20,8 +20,6 @@ services:
         value: 'true'
       - key: AUTH_ALLOWED_EMAILS
         sync: false
-      - key: GOOGLE_MAPS_API_KEY
-        sync: false
       - key: PAGESPEED_API_KEY
         sync: false
       - key: GEMINI_API_KEY

@@ -61,7 +61,6 @@ const envSchema = z
       .min(1)
       .max(1_000_000)
       .default(1_000),
-    GOOGLE_MAPS_API_KEY: optionalSecret,
     PAGESPEED_API_KEY: optionalSecret,
     GEMINI_API_KEY: optionalSecret,
     GEMINI_MODEL: z.string().min(1).default('gemini-3.8-flash'),

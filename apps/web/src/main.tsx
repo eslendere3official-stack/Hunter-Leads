@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthFlow } from './components/AuthFlow';
 import './styles.css';
+import './auth.css';
 
 const rootElement = document.getElementById('root');
 
