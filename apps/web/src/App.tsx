@@ -26,7 +26,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type {
-  AuditResult,
+  Audit,
+  AuditAssumptions,
   ConsultantProfile,
   Lead,
   LeadCategory,
@@ -41,10 +42,12 @@ import type { PageKey } from './components/Sidebar';
 import { demoProposal } from './data/demo';
 import {
   getLeadInteractions,
+  listAudits,
   listLeads,
   runAudit,
   saveProfile,
   searchLeads,
+  updateAuditOpportunity,
   updateLead,
 } from './lib/api';
 
@@ -117,10 +120,11 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   const selectedLeadRef = useRef<string | undefined>(undefined);
   const interactionRequest = useRef(0);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [audits, setAudits] = useState<Record<string, AuditResult>>({});
+  const [audits, setAudits] = useState<Audit[]>([]);
   const [interactions, setInteractions] = useState<LeadInteraction[]>([]);
   const [leadSaving, setLeadSaving] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [estimateSaving, setEstimateSaving] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [auditLoading, setAuditLoading] = useState(false);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -129,12 +133,75 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   );
   const [query, setQuery] = useState('Clínicas dentales');
   const [location, setLocation] = useState('Madrid');
+  const hasPendingAudits = audits.some(
+    (audit) => audit.status === 'queued' || audit.status === 'running',
+  );
 
   useEffect(() => {
-    void listLeads()
-      .then(setLeads)
-      .catch(() => setNotice('No pudimos cargar los leads guardados.'));
+    void Promise.allSettled([listLeads(), listAudits()]).then(
+      ([leadsResult, auditsResult]) => {
+        if (leadsResult.status === 'fulfilled') setLeads(leadsResult.value);
+        else setNotice('No pudimos cargar los leads guardados.');
+        if (auditsResult.status === 'fulfilled') setAudits(auditsResult.value);
+        else setNotice('No pudimos cargar las auditorías guardadas.');
+      },
+    );
   }, []);
+
+  useEffect(() => {
+    if (!hasPendingAudits) return;
+
+    let cancelled = false;
+    let timer: number | undefined;
+    let failures = 0;
+    const completedIds = new Set(
+      audits
+        .filter((audit) => audit.status === 'completed')
+        .map((audit) => audit.id),
+    );
+
+    const schedule = (delay: number) => {
+      timer = window.setTimeout(() => void poll(), delay);
+    };
+    const poll = async () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'hidden') {
+        schedule(10_000);
+        return;
+      }
+      try {
+        const latest = await listAudits();
+        if (cancelled) return;
+        setAudits(latest);
+        const newlyCompleted = latest.filter(
+          (audit) =>
+            audit.status === 'completed' && !completedIds.has(audit.id),
+        );
+        for (const audit of newlyCompleted) completedIds.add(audit.id);
+        if (newlyCompleted.length > 0) setLeads(await listLeads());
+        failures = 0;
+        if (
+          latest.some(
+            (audit) => audit.status === 'queued' || audit.status === 'running',
+          )
+        ) {
+          schedule(3_000);
+        }
+      } catch {
+        failures += 1;
+        if (failures === 3) {
+          setNotice('La actualización de auditorías está tardando más de lo esperado.');
+        }
+        schedule(Math.min(30_000, 3_000 * 2 ** failures));
+      }
+    };
+
+    schedule(1_000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [hasPendingAudits]);
 
   const filteredLeads = useMemo(
     () =>
@@ -145,7 +212,14 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
   );
 
   const selectedLead = leads.find((lead) => lead.id === selectedLeadId);
-  const selectedAudit = selectedLead ? audits[selectedLead.id] : undefined;
+  const selectedAudit = selectedLead
+    ? audits.find((audit) => audit.leadId === selectedLead.id)
+    : undefined;
+  const completedAudits = audits.filter((audit) => audit.status === 'completed');
+  const latestAudits = audits.filter(
+    (audit, index) =>
+      audits.findIndex((candidate) => candidate.leadId === audit.leadId) === index,
+  );
   const goldenOpportunities = leads.filter(
     (lead) => lead.category === 'golden_opportunity',
   ).length;
@@ -201,16 +275,47 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
       });
   };
 
-  const handleRunAudit = async (lead: Lead) => {
+  const storeAudit = (audit: Audit) => {
+    setAudits((current) =>
+      [audit, ...current.filter((item) => item.id !== audit.id)].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      ),
+    );
+  };
+
+  const handleRunAudit = async (
+    lead: Lead,
+    assumptions: AuditAssumptions,
+  ) => {
     if (!lead.website) return;
     setAuditLoading(true);
     try {
-      const result = await runAudit({ leadId: lead.id, website: lead.website });
-      if (result) {
-        setAudits((current) => ({ ...current, [lead.id]: result }));
-      }
+      const audit = await runAudit({ leadId: lead.id, assumptions });
+      storeAudit(audit);
+      setNotice(
+        audit.status === 'failed'
+          ? 'La auditoría anterior falló; programamos un nuevo intento.'
+          : 'Auditoría programada. Puedes seguir trabajando mientras termina.',
+      );
+    } catch {
+      setNotice('No pudimos programar la auditoría. Inténtalo de nuevo.');
     } finally {
       setAuditLoading(false);
+    }
+  };
+
+  const handleUpdateOpportunity = async (
+    audit: Audit,
+    assumptions: AuditAssumptions,
+  ) => {
+    setEstimateSaving(true);
+    try {
+      storeAudit(await updateAuditOpportunity(audit.id, assumptions));
+      setNotice('Estimación actualizada con tus supuestos.');
+    } catch {
+      setNotice('No pudimos actualizar la estimación. Revisa los valores.');
+    } finally {
+      setEstimateSaving(false);
     }
   };
 
@@ -302,11 +407,11 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           value={String(goldenOpportunities)}
         />
         <StatCard
-          detail="Disponibles en esta sesión"
+          detail="Guardadas en tu espacio"
           icon={Zap}
           label="Auditorías listas"
           tone="violet"
-          value={String(Object.keys(audits).length)}
+          value={String(completedAudits.length)}
         />
         <StatCard
           detail="Estado persistente"
@@ -533,6 +638,8 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
           onClose={() => setPanelOpen(false)}
           onRunAudit={handleRunAudit}
           onSaveLead={handleSaveLead}
+          onUpdateOpportunity={handleUpdateOpportunity}
+          savingEstimate={estimateSaving}
           savingLead={leadSaving}
         />
       ) : null}
@@ -544,10 +651,10 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
       <section className="page-intro">
         <div>
           <span className="eyebrow">Inteligencia técnica</span>
-          <h1>Convierte fallos técnicos en oportunidades.</h1>
+          <h1>Convierte señales técnicas en oportunidades.</h1>
           <p>
-            Prioriza qué negocios necesitan ayuda y transforma cada hallazgo en
-            un argumento comercial comprensible.
+            Conserva cada medición, compara móvil y escritorio y revisa los
+            supuestos antes de utilizarlos en una conversación comercial.
           </p>
         </div>
         <button className="primary-button" onClick={() => setActivePage('prospecting')} type="button">
@@ -555,36 +662,57 @@ export function App({ viewer, onViewerChange, onSignOut }: AppProps) {
         </button>
       </section>
       <section className="audit-overview-grid">
-        {Object.keys(audits).length === 0 ? (
+        {latestAudits.length === 0 ? (
           <div className="content-card empty-state">
             <Zap size={26} />
-            <strong>Aún no hay auditorías en esta sesión</strong>
+            <strong>Aún no hay auditorías guardadas</strong>
             <span>Selecciona un lead con web e inicia su diagnóstico.</span>
           </div>
         ) : null}
-        {leads.filter((lead) => audits[lead.id]).map((lead) => {
-          const audit = audits[lead.id]!;
-          const average = Math.round(
-            Object.values(audit.scores).reduce((sum, score) => sum + score, 0) /
-              4,
-          );
+        {latestAudits.map((audit) => {
+          const lead = leads.find((item) => item.id === audit.leadId);
+          if (!lead) return null;
+          const scores = audit.scores;
+          const average = scores
+            ? Math.round(
+                Object.values(scores).reduce((sum, score) => sum + score, 0) / 4,
+              )
+            : null;
+          const statusLabel =
+            audit.status === 'completed'
+              ? average !== null && average < 60
+                ? 'Atención alta'
+                : 'Mejorable'
+              : audit.status === 'failed'
+                ? 'Fallida'
+                : audit.status === 'running'
+                  ? 'Analizando'
+                  : 'En cola';
           return (
-            <article className="audit-list-card" key={lead.id}>
+            <article className="audit-list-card" key={audit.id}>
               <div className="audit-list-card__top">
                 <div className="business-avatar">
                   {lead.name.split(' ').slice(0, 2).map((word) => word[0]).join('')}
                 </div>
-                <span className={average < 60 ? 'health health--poor' : 'health health--fair'}>
-                  {average < 60 ? 'Atención alta' : 'Mejorable'}
+                <span className={audit.status === 'failed' || (average !== null && average < 60) ? 'health health--poor' : 'health health--fair'}>
+                  {statusLabel}
                 </span>
               </div>
               <h2>{lead.name}</h2>
-              <span className="domain"><Globe2 size={13} />{new URL(lead.website!).hostname}</span>
-              <div className="audit-list-card__scores">
-                <span>Rendimiento <strong>{audit?.scores.performance}</strong></span>
-                <span>SEO <strong>{audit?.scores.seo}</strong></span>
-                <span>Conversión <strong>{audit?.scores.conversion}</strong></span>
-              </div>
+              <span className="domain"><Globe2 size={13} />{new URL(audit.website).hostname}</span>
+              {scores ? (
+                <div className="audit-list-card__scores">
+                  <span>Rendimiento <strong>{scores.performance}</strong></span>
+                  <span>SEO <strong>{scores.seo}</strong></span>
+                  <span>Señales CTA <strong>{scores.conversion}</strong></span>
+                </div>
+              ) : (
+                <div className="audit-list-card__scores">
+                  <span>Estado <strong>{statusLabel}</strong></span>
+                  <span>Intentos <strong>{audit.attemptCount}</strong></span>
+                  <span>Creada <strong>{new Date(audit.createdAt).toLocaleDateString('es-ES')}</strong></span>
+                </div>
+              )}
               <button
                 className="secondary-button"
                 onClick={() => {

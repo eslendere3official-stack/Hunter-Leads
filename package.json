@@ -19,6 +19,8 @@
     "build": "npm run build --workspace @hunter-leads/shared && npm run build --workspace @hunter-leads/database && npm run build --workspace @hunter-leads/web && npm run build --workspace @hunter-leads/api && npm run build --workspace @hunter-leads/worker",
     "typecheck": "npm run db:generate && npm run build --workspace @hunter-leads/shared && npm run build --workspace @hunter-leads/database && npm run typecheck --workspaces --if-present",
     "lint": "eslint . --max-warnings=0",
+    "test": "npm run test --workspace @hunter-leads/shared && npm run test --workspace @hunter-leads/worker",
+    "test:integration": "npm run test:integration --workspace @hunter-leads/api",
     "db:generate": "npm run generate --workspace @hunter-leads/database",
     "db:validate": "npm run validate --workspace @hunter-leads/database",
     "db:migrate": "npm run migrate:dev --workspace @hunter-leads/database",
