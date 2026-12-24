@@ -8,18 +8,20 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:integration": "tsx --test --test-concurrency=1 src/routes/audits.integration.test.ts"
+    "test:integration": "tsx --test --test-concurrency=1 src/routes/audits.integration.test.ts src/routes/proposals.integration.test.ts"
   },
   "dependencies": {
-    "@better-auth/prisma-adapter": "^1.6.23",
+    "@better-auth/prisma-adapter": "^1.7.32",
     "@google/genai": "^2.11.0",
     "@hunter-leads/database": "^0.1.0",
     "@hunter-leads/shared": "*",
-    "better-auth": "^1.6.23",
-    "bullmq": "^5.80.2",
+    "better-auth": "^1.7.32",
+    "bullmq": "^6.9.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "helmet": "^9.0.0",
+    "ioredis": "^6.2.0",
     "pino-http": "^11.0.0",
     "zod": "^4.4.3"
   },

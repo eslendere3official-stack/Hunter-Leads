@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './load-env.js';
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { closeAuditQueue } from './services/audit-queue.js';

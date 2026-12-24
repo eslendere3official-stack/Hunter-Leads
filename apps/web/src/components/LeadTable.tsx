@@ -1,42 +1,20 @@
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   CircleDot,
   Globe2,
   MapPin,
-  MoreHorizontal,
   Phone,
   Star,
 } from 'lucide-react';
 import type { Lead, LeadCategory } from '@hunter-leads/shared';
+import { categoryLabels, statusLabels } from '../lib/labels';
 
-const categoryMeta: Record<
-  LeadCategory,
-  { label: string; className: string }
-> = {
-  active_presence: {
-    label: 'Presencia activa',
-    className: 'category-badge--active',
-  },
-  golden_opportunity: {
-    label: 'Oportunidad de oro',
-    className: 'category-badge--gold',
-  },
-  to_contact: {
-    label: 'Por contactar',
-    className: 'category-badge--contact',
-  },
-};
-
-const statusLabels: Record<Lead['status'], string> = {
-  new: 'Nuevo',
-  selected: 'Seleccionado',
-  audited: 'Auditado',
-  proposal_ready: 'Propuesta lista',
-  contacted: 'Contactado',
-  replied: 'Respondió',
-  won: 'Ganado',
-  dismissed: 'Descartado',
+const categoryClasses: Record<LeadCategory, string> = {
+  active_presence: 'category-badge--active',
+  golden_opportunity: 'category-badge--gold',
+  to_contact: 'category-badge--contact',
 };
 
 interface LeadTableProps {
@@ -54,7 +32,7 @@ export function LeadTable({
     return (
       <div className="empty-state">
         <CircleDot size={28} />
-        <strong>No hay leads en esta categoría</strong>
+        <strong>No hay leads que mostrar</strong>
         <span>Prueba otro filtro o inicia una nueva búsqueda.</span>
       </div>
     );
@@ -74,7 +52,6 @@ export function LeadTable({
         </thead>
         <tbody>
           {leads.map((lead) => {
-            const category = categoryMeta[lead.category];
             const selected = selectedLeadId === lead.id;
 
             return (
@@ -147,20 +124,19 @@ export function LeadTable({
                 </td>
                 <td>
                   <div className="status-cell">
-                    <span className={`category-badge ${category.className}`}>
-                      {category.label}
+                    <span className={`category-badge ${categoryClasses[lead.category]}`}>
+                      {categoryLabels[lead.category]}
                     </span>
                     <small>{statusLabels[lead.status]}</small>
                   </div>
                 </td>
                 <td>
                   <button
-                    aria-label={`Más acciones para ${lead.name}`}
+                    aria-label={`Abrir ${lead.name}`}
                     className="table-action"
-                    onClick={(event) => event.stopPropagation()}
                     type="button"
                   >
-                    <MoreHorizontal size={18} />
+                    <ChevronRight size={18} />
                   </button>
                 </td>
               </tr>

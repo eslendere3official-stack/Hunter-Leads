@@ -1,0 +1,15 @@
+# Servicios para desarrollo local.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: hunter_leads
+    ports: ['127.0.0.1:5432:5432']
+    volumes: ['postgres:/var/lib/postgresql/data']
+  redis:
+    image: redis:7
+    command: redis-server --maxmemory-policy noeviction
+    ports: ['127.0.0.1:6379:6379']
+volumes:
+  postgres:

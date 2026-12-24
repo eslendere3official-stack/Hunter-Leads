@@ -1,44 +1,54 @@
 import { z } from 'zod';
-import { auditResultSchema } from './audit.js';
-import { leadSchema } from './lead.js';
 
-export const proposalConsultantProfileSchema = z.object({
-  displayName: z.string().min(2),
-  brandName: z.string().min(2),
-  email: z.email(),
-  specialties: z.array(z.string()).min(1),
-  experience: z.string().min(20),
+export const priceRangeSchema = z
+  .object({
+    currency: z.literal('EUR'),
+    from: z.number().positive().max(10_000_000),
+    to: z.number().positive().max(10_000_000),
+  })
+  .refine((price) => price.from <= price.to, {
+    message: 'El precio mínimo no puede superar al máximo.',
+    path: ['from'],
+  });
+
+export const proposalContentSchema = z.object({
+  subject: z.string().trim().min(1).max(300),
+  executiveSummary: z.string().trim().min(1).max(5_000),
+  deliverables: z.array(z.string().trim().min(1).max(500)).min(1).max(20),
+  estimatedPrice: priceRangeSchema,
+  email: z.string().trim().min(1).max(10_000),
+  whatsapp: z.string().trim().min(1).max(4_000),
+});
+
+export const proposalChannelSchema = z.enum(['email', 'whatsapp']);
+
+export const proposalSchema = proposalContentSchema.extend({
+  id: z.string(),
+  leadId: z.string(),
+  auditId: z.string().nullable(),
+  source: z.enum(['demo', 'gemini']),
+  sentAt: z.iso.datetime().nullable(),
+  sentChannel: proposalChannelSchema.nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
 });
 
 export const createProposalRequestSchema = z.object({
-  lead: leadSchema,
-  audit: auditResultSchema.optional(),
-  consultant: proposalConsultantProfileSchema,
+  leadId: z.string().min(1),
 });
 
-export const proposalResultSchema = z.object({
-  id: z.string(),
-  createdAt: z.iso.datetime(),
-  source: z.enum(['demo', 'gemini']),
-  subject: z.string(),
-  executiveSummary: z.string(),
-  deliverables: z.array(z.string()),
-  estimatedPrice: z
-    .object({
-      currency: z.literal('EUR'),
-      from: z.number().positive(),
-      to: z.number().positive(),
-    })
-    .refine((price) => price.from <= price.to, {
-      message: 'El precio mínimo no puede superar al máximo.',
-      path: ['from'],
-    }),
-  email: z.string(),
-  whatsapp: z.string(),
+export const updateProposalRequestSchema = proposalContentSchema;
+
+export const markProposalSentRequestSchema = z.object({
+  channel: proposalChannelSchema,
 });
 
-export type ProposalConsultantProfile = z.infer<
-  typeof proposalConsultantProfileSchema
->;
+export const listProposalsResponseSchema = z.object({
+  proposals: z.array(proposalSchema),
+});
+
+export type ProposalContent = z.infer<typeof proposalContentSchema>;
+export type ProposalChannel = z.infer<typeof proposalChannelSchema>;
+export type Proposal = z.infer<typeof proposalSchema>;
 export type CreateProposalRequest = z.infer<typeof createProposalRequestSchema>;
-export type ProposalResult = z.infer<typeof proposalResultSchema>;
+export type UpdateProposalRequest = z.infer<typeof updateProposalRequestSchema>;

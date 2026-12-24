@@ -24,9 +24,15 @@ export const auditsRouter = Router();
 const activeStatuses = [AuditStatus.QUEUED, AuditStatus.RUNNING];
 
 function auditSource() {
-  return env.INTEGRATIONS_MODE === 'live' && env.PAGESPEED_API_KEY
-    ? AuditSource.PAGESPEED
-    : AuditSource.DEMO;
+  if (env.INTEGRATIONS_MODE !== 'live') return AuditSource.DEMO;
+  if (!env.PAGESPEED_API_KEY) {
+    throw new AppError(
+      'Falta configurar PAGESPEED_API_KEY para auditar sitios web.',
+      503,
+      'PAGESPEED_NOT_CONFIGURED',
+    );
+  }
+  return AuditSource.PAGESPEED;
 }
 
 auditsRouter.get('/', async (request, response, next) => {
